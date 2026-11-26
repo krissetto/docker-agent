@@ -143,14 +143,33 @@ func TestStickyWorkTracksAnimatedHeaderPosition(t *testing.T) {
 	require.Same(t, block, got)
 }
 
-func TestStickyWorkExcludesObscuredRowFromSelectionAndImages(t *testing.T) {
+func TestStickyWorkStaysPinnedDuringTextSelection(t *testing.T) {
 	m, anchors := stickyWorkHistory(t)
-	m.setScrollOffset(m.slotOffset(anchors[1]) + 5)
-	m.selection.start(m.scrollOffset+1, 0)
-	m.selection.update(m.scrollOffset+2, 20)
-	_, _, ok := m.stickyWork()
-	require.False(t, ok, "an active text range reveals all underlying rows")
-	m.selection.clear()
+	m.setScrollOffset(m.slotOffset(anchors[1]+1) + 4)
+	before := ansi.Strip(m.View())
+	rows := strings.Split(before, "\n")
+	require.Contains(t, rows[0], "Work [+]")
+	for y := 2; y < len(rows)-2; y++ {
+		start := strings.Index(rows[y], "answer 1")
+		if start < 0 {
+			continue
+		}
+		x := m.xPos + ansi.StringWidth(rows[y][:start])
+		screenY := y + m.yPos
+		m.handleMouseClick(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: screenY})
+		require.Equal(t, before, ansi.Strip(m.View()), "press must not move the transcript")
+		m.handleMouseMotion(tea.MouseMotionMsg{X: x + 6, Y: screenY})
+		require.Equal(t, before, ansi.Strip(m.View()), "extending the range must not remove the sticky row")
+		m.handleMouseRelease(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: x + 6, Y: screenY})
+		require.Equal(t, "answer", m.extractSelectedText())
+		require.Equal(t, before, ansi.Strip(m.View()))
+		return
+	}
+	t.Fatal("no selectable reply row in fixture")
+}
+
+func TestStickyWorkHeaderPrecedesImages(t *testing.T) {
+	m, anchors := stickyWorkHistory(t)
 	// The header is inserted above image markers, not painted over them.
 	inline := generatedMediaTestImage(t, "sticky.png")
 	m.AppendAssistantMedia("root", []types.AssistantMedia{{ID: 1, Image: &inline}})

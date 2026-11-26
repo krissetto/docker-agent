@@ -162,7 +162,7 @@ func (m *model) selectionMouseToLineCol(x, y int) (int, int) {
 }
 
 func (m *model) stickyWorkEnabled() bool {
-	return m.workEnabled && m.height >= 4 && m.contentWidth() >= 16 && m.replay == nil && !m.selection.hasRange() && len(m.workProjection.exchanges) != 0
+	return m.workEnabled && m.height >= 4 && m.contentWidth() >= 16 && m.replay == nil && len(m.workProjection.exchanges) != 0
 }
 
 func (m *model) stickyWorkInset() int {
