@@ -28,12 +28,15 @@ func (m *model) teamSummary(width int) string {
 }
 
 func (m *model) teammateLines(agent runtime.AgentDetails, width int) []string {
-	lines := []string{agentIdentity(agent.Name, width)}
+	indent := min(2, max(0, width-1))
+	width -= indent
+	pad := strings.Repeat(" ", indent)
+	lines := []string{pad + agentIdentity(agent.Name, width)}
 	spans := agentModelSpans(agentModelInfo(cmp.Or(agent.ModelID, agent.Model), agent.Provider, agent.ModelName, width), agent, width)
 	if len(spans) == 0 {
 		return lines
 	}
-	return append(lines, m.formatModelRow(spans, 0, false), m.formatModelRow(spans, 1, false))
+	return append(lines, pad+m.formatModelRow(spans, 0, false), pad+m.formatModelRow(spans, 1, false))
 }
 
 const teamSaveLabel = "Save changes"

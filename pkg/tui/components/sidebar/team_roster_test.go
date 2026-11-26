@@ -49,6 +49,7 @@ func TestTeamRosterDisclosure(t *testing.T) {
 	require.NotContains(t, ansi.Strip(m.View()), teamSaveLabel)
 	for y, member := range m.teamRows {
 		require.Equal(t, "worker", member.name)
+		require.True(t, strings.HasPrefix(ansi.Strip(m.cachedLines[y]), "  "+[]string{"worker", "Worker model", "provider"}[member.part]), "teammate line %d starts two columns inside Team", member.part)
 		action, name := m.HandleClickType(x, y)
 		require.Equal(t, ClickTeamMember, action)
 		require.Equal(t, "worker", name)
