@@ -58,7 +58,7 @@ func TestBackgroundProcessesPresentationOrderingAndActions(t *testing.T) {
 	cmd := m.SetBackgroundProcesses("bg-session", processes)
 	settleTreePresentation(t, m, cmd)
 	out := ansi.Strip(strings.Join(m.renderSections(m.contentWidth(false)), "\n"))
-	assert.Contains(t, out, "Background")
+	assert.Contains(t, out, "Commands ·")
 	assert.Less(t, strings.Index(out, "first line"), strings.Index(out, "tie-a"), "rows use start time then process ID ordering")
 	assert.Contains(t, out, "✓")
 	assert.Contains(t, out, "■")
@@ -238,7 +238,7 @@ func TestBackgroundCollapsedSummaryAndNarrowLayout(t *testing.T) {
 	m, _ := backgroundSidebar(t)
 	m.SetBackgroundProcesses("bg-session", []tools.BackgroundProcess{backgroundFixture("live", "call", tools.BackgroundProcessRunning, time.Now(), time.Time{})})
 	m.SetMode(ModeCollapsed)
-	assert.Contains(t, ansi.Strip(m.backgroundSummaryCollapsed()), "background")
+	assert.Contains(t, ansi.Strip(m.backgroundSummaryCollapsed()), "1 command")
 	assert.Contains(t, ansi.Strip(m.backgroundSummaryCollapsed()), animation.Chat.FrameAt(m.ar.Now()))
 	m.SetMode(ModeVertical)
 	m.SetSize(20, 30)
@@ -297,7 +297,7 @@ func TestBackgroundThemeChangeDropsPreparedRowStyle(t *testing.T) {
 	before := m.sectionRenderCounts["background"]
 	m.Update(messages.ThemeChangedMsg{})
 	assert.Greater(t, m.sectionRenderCounts["background"], before, "theme changes rebuild styled process rows")
-	assert.Contains(t, ansi.Strip(m.backgroundInfo(40)), "Background")
+	assert.Contains(t, ansi.Strip(m.backgroundInfo(40)), "Commands ·")
 }
 
 func TestBackgroundCommandSanitization(t *testing.T) {
@@ -322,7 +322,7 @@ func TestIdleSubagentBackgroundActivityUsesInlineSpinner(t *testing.T) {
 	idleText := m.subagentsInfo(60)
 	assert.Len(t, m.subagentNodes, 1)
 	assert.Contains(t, idleText, "worker")
-	assert.NotContains(t, ansi.Strip(idleText), "background")
+	assert.NotContains(t, ansi.Strip(idleText), "command")
 
 	snapshot.Nodes[0].Children[0].Node.BackgroundProcesses = 2
 	m.SetSubagentTree(snapshot)
@@ -332,7 +332,7 @@ func TestIdleSubagentBackgroundActivityUsesInlineSpinner(t *testing.T) {
 	require.True(t, ok)
 	row := m.preparedTrees[60].rows[rowIndex]
 	assert.Equal(t, subagent.NodeIdle, row.node.State)
-	assert.Contains(t, ansi.Strip(row.text), "2 background")
+	assert.Contains(t, ansi.Strip(row.text), "2 commands")
 	assert.NotEmpty(t, m.subagentGlyph(row.node))
 
 	snapshot.Nodes[0].Children[0].Node.BackgroundProcesses = 0
@@ -341,5 +341,5 @@ func TestIdleSubagentBackgroundActivityUsesInlineSpinner(t *testing.T) {
 	assert.False(t, m.subagentSpinnerOn)
 	rowIndex, ok = m.preparedTrees[60].rowByID["worker-node"]
 	require.True(t, ok)
-	assert.NotContains(t, ansi.Strip(m.preparedTrees[60].rows[rowIndex].text), "background")
+	assert.NotContains(t, ansi.Strip(m.preparedTrees[60].rows[rowIndex].text), "command")
 }

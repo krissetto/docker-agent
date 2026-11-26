@@ -12,6 +12,7 @@ import (
 
 	"github.com/docker/docker-agent/pkg/tools"
 	"github.com/docker/docker-agent/pkg/tui/animation"
+	"github.com/docker/docker-agent/pkg/tui/components/toolcommon"
 	"github.com/docker/docker-agent/pkg/tui/styles"
 )
 
@@ -390,13 +391,13 @@ func (m *model) backgroundHeaderLine(width int) string {
 	if !m.backgroundCollapsed || m.backgroundDisclosureRunning && m.backgroundDisclosureTarget > 0 {
 		glyph = "⌄"
 	}
-	title := styles.TabPrimaryStyle.Render(fmt.Sprintf("Background · %d processes", len(m.backgroundProcesses)))
+	title := styles.TabPrimaryStyle.Render(fmt.Sprintf("Commands · %d", len(m.backgroundProcesses)))
 	if m.backgroundRunning() {
 		frame := m.backgroundFrame
 		if frame == "" {
 			frame = animation.Chat.FrameAt(m.ar.Now())
 		}
-		title = styles.TabPrimaryStyle.Render("Background") + " · " + styles.SpinnerDotsHighlightStyle.Render(frame) + styles.TabPrimaryStyle.Render(fmt.Sprintf(" %d processes", len(m.backgroundProcesses)))
+		title = styles.TabPrimaryStyle.Render("Commands") + " · " + styles.SpinnerDotsHighlightStyle.Render(frame) + styles.TabPrimaryStyle.Render(fmt.Sprintf(" %d", len(m.backgroundProcesses)))
 	}
 	if width > 1 {
 		short := ansi.Truncate(title, width-1, "…")
@@ -672,12 +673,14 @@ func (m *model) toggleBackgroundControl(control string) tea.Cmd {
 	return tea.Batch(cmd, m.syncBackgroundAnimation())
 }
 
+func commandCountLabel(count int) string { return toolcommon.Pluralize(count, "command", "commands") }
+
 func (m *model) backgroundSummaryCollapsed() string {
 	count := len(m.backgroundProcesses)
 	if count == 0 {
 		return ""
 	}
-	label := fmt.Sprintf("%d background", count)
+	label := commandCountLabel(count)
 	if m.backgroundRunning() {
 		frame := m.backgroundFrame
 		if frame == "" {

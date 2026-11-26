@@ -89,7 +89,7 @@ func TestBackgroundProcessHistoryDoesNotInventLiveProcesses(t *testing.T) {
 	sess.AddMessage(&session.Message{Message: chatmsg.Message{Role: chatmsg.MessageRoleTool, ToolCallID: call.ID, Content: "old result"}})
 	page := newBackgroundProcessPage(t, sess)
 	view := ansi.Strip(page.sidebar.View())
-	require.NotContains(t, view, "Background ·")
+	require.NotContains(t, view, "Commands ·")
 	require.NotContains(t, view, "HISTORICAL-ONLY")
 }
 

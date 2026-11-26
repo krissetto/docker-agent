@@ -3063,7 +3063,7 @@ func (m *model) subagentRowIdentity(n subagent.Node, guides string, contentWidth
 	if branch {
 		rightReserve = max(rightReserve, lipgloss.Width(string(n.State)), lipgloss.Width(timeAgo(n.CreatedAt)), lipgloss.Width(restRight))
 		if n.State == subagent.NodeIdle && n.BackgroundProcesses > 0 {
-			rightReserve = max(rightReserve, lipgloss.Width(fmt.Sprintf("%d background", n.BackgroundProcesses)))
+			rightReserve = max(rightReserve, lipgloss.Width(commandCountLabel(n.BackgroundProcesses)))
 		}
 	}
 	leftBudget := contentWidth - rightReserve - 1
@@ -3183,7 +3183,7 @@ func restingStatus(n subagent.Node) string {
 // process count for an idle node that still runs background work.
 func subagentStateText(n subagent.Node) string {
 	if n.State == subagent.NodeIdle && n.BackgroundProcesses > 0 {
-		return fmt.Sprintf("%d background", n.BackgroundProcesses)
+		return commandCountLabel(n.BackgroundProcesses)
 	}
 	return string(n.State)
 }
@@ -3225,7 +3225,7 @@ func (m *model) restingSubagentIdentity(n subagent.Node, guides string, contentW
 	if branch {
 		rightReserve = max(rightReserve, lipgloss.Width(string(n.State)), lipgloss.Width(timeAgo(n.CreatedAt)), lipgloss.Width(restRight))
 		if n.State == subagent.NodeIdle && n.BackgroundProcesses > 0 {
-			rightReserve = max(rightReserve, lipgloss.Width(fmt.Sprintf("%d background", n.BackgroundProcesses)))
+			rightReserve = max(rightReserve, lipgloss.Width(commandCountLabel(n.BackgroundProcesses)))
 		}
 	}
 	leftBudget := contentWidth - rightReserve - 1
