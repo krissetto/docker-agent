@@ -57,7 +57,7 @@ type Revision struct {
 // EditableSource owns immutable YAML revision bytes and their original source
 // identity. Raw source is only made available through SourceForLoad, for trusted
 // config loaders; it is never included in inspect results or revision tokens.
-const maxEditableRevisions = 32
+const maxEditableRevisions = 1000
 
 type EditableSource struct {
 	mu sync.RWMutex
