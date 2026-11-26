@@ -57,8 +57,6 @@ type Revision struct {
 // EditableSource owns immutable YAML revision bytes and their original source
 // identity. Raw source is only made available through SourceForLoad, for trusted
 // config loaders; it is never included in inspect results or revision tokens.
-const maxEditableRevisions = 1000
-
 type EditableSource struct {
 	mu sync.RWMutex
 
@@ -262,10 +260,8 @@ func (s *EditableSource) publishPrepared(base, revision Revision) error {
 		return errors.New("prepared source publication conflict")
 	}
 	delete(s.prepared, revision.ID)
+	delete(s.revisions, base.ID)
 	s.current = revision
-	if len(s.revisions) > maxEditableRevisions {
-		evictOldEditableRevisions(s.revisions, s.current.ID)
-	}
 	return nil
 }
 
@@ -524,22 +520,16 @@ func replaceIfUnchanged(path string, data []byte, mode os.FileMode, expected [32
 	return nil
 }
 
-func evictOldEditableRevisions(revisions map[string][]byte, currentID string) {
-	for len(revisions) > maxEditableRevisions {
-		var oldestID string
-		oldestGeneration := ^uint64(0)
-		for id := range revisions {
-			if id == currentID {
-				continue
-			}
-			generation := generationFromID(id)
-			if generation < oldestGeneration {
-				oldestID, oldestGeneration = id, generation
-			}
-		}
-		if oldestID == "" {
-			return
-		}
-		delete(revisions, oldestID)
+func (s *EditableSource) SavedBytes() ([]byte, error) {
+	if s.writable == "" {
+		return nil, errors.New("editable source has no original writable local file")
 	}
+	info, err := os.Lstat(s.writable)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("original editable source is not a regular file")
+	}
+	return os.ReadFile(s.writable)
 }

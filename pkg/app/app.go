@@ -64,6 +64,11 @@ type sessionState struct {
 }
 
 type App struct {
+	teamHistoryMu      sync.Mutex
+	teamHistoryPreview struct {
+		handle    runtime.SessionHandle
+		key, head string
+	}
 	commandMetadata commandMetadata
 	ctx             func() context.Context
 

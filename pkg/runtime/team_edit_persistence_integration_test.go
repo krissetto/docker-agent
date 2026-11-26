@@ -17,6 +17,7 @@ import (
 	"github.com/docker/docker-agent/pkg/config/latest"
 	"github.com/docker/docker-agent/pkg/permissions"
 	"github.com/docker/docker-agent/pkg/session"
+	"github.com/docker/docker-agent/pkg/session/sqlitestore"
 	"github.com/docker/docker-agent/pkg/team"
 	"github.com/docker/docker-agent/pkg/teamdef"
 	"github.com/docker/docker-agent/pkg/teamloader"
@@ -126,21 +127,30 @@ agents:
 			persistence := &TeamEditPersistence{}
 			managedCalls := 0
 			if strings.HasPrefix(action, "managed") {
+				saved := []byte(yaml)
+				persistence.ReadSaved = func(context.Context) ([]byte, error) { return saved, nil }
 				persistence.ExpectedSourceRevision = "managed-r1"
 				persistence.Persist = func(ctx context.Context, expected string, candidate config.Source) (string, error) {
 					managedCalls++
-					require.Equal(t, "managed-r1", expected)
+					if managedCalls == 1 {
+						require.Equal(t, "managed-r1", expected)
+					} else {
+						require.Equal(t, "managed-r2", expected)
+					}
 					data, err := candidate.Read(ctx)
 					require.NoError(t, err)
-					require.Contains(t, string(data), "persisted description")
+					if managedCalls == 1 {
+						require.Contains(t, string(data), "persisted description")
+					}
 					require.Contains(t, string(data), "PRIVATE_TEAM_YAML_SENTINEL")
 					if action == "managed-conflict" {
 						return "", fmt.Errorf("managed source revision conflict")
 					}
-					return "managed-r2", nil
+					saved = data
+					return fmt.Sprintf("managed-r%d", managedCalls+1), nil
 				}
 			}
-			store, _ := teamEditTestDB(t)
+			store, db := teamEditTestDB(t)
 			rt, err := NewLocalRuntime(t.Context(), initial.Team(), WithSessionStore(store), WithSessionCompaction(false), WithModelStore(mockModelStore{}), WithTeamEditor(editor, environments, builder, config.TeamEditGrant{Mode: "restricted"}), WithTeamEditPersistence(persistence, dir))
 			require.NoError(t, err)
 			owner := NewSessionRuntimeSupervisor(rt)
@@ -151,6 +161,9 @@ agents:
 			first, err := handle.Submit(t.Context(), TurnInput{Content: "edit the team"})
 			require.NoError(t, err)
 			require.NoError(t, handle.AwaitTurn(t.Context(), first.TurnID))
+			var n int
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM saved_teams`).Scan(&n))
+			require.Zero(t, n)
 			if action == "persist-conflict" {
 				require.NoError(t, os.WriteFile(path, []byte("external writer wins\n"), 0o600))
 			}
@@ -196,6 +209,53 @@ agents:
 				_, err = exportTeamEditSource(editor, editor.CurrentRevision(), runtimeProvider.path)
 				require.Error(t, err, "export must not overwrite an existing destination")
 			}
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM saved_teams WHERE committed=1`).Scan(&n))
+			if action != "persist" && action != "managed" {
+				require.Zero(t, n)
+				return
+			}
+			require.Equal(t, 1, n)
+			if action == "persist" {
+				// Reopen the same database with a fresh editor and runtime: no original revision bytes survive.
+				var dbPath string
+				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&dbPath))
+				reopened, err := sqlitestore.New(t.Context(), dbPath)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = reopened.Close() })
+				fresh, err := teamdef.NewEditor(t.Context(), teamdef.EditableSourceOptions{Source: source, WritablePath: path, Authority: teamdef.EditAuthorityRestricted, BuildValidator: func(ctx context.Context, src config.Source) error { _, err := config.Load(ctx, src); return err }})
+				require.NoError(t, err)
+				env, err := build(t.Context(), source, fresh.CurrentRevision().ID, "source-persistence", fresh.BaselineRevisionID(), nil, nil)
+				require.NoError(t, err)
+				envs, err := NewTeamEnvironmentStore(env)
+				require.NoError(t, err)
+				rt, err = NewLocalRuntime(t.Context(), env.Team(), WithSessionStore(reopened), WithTeamEditor(fresh, envs, builder, config.TeamEditGrant{Mode: "restricted"}))
+				require.NoError(t, err)
+				freshOwner := NewSessionRuntimeSupervisor(rt)
+				t.Cleanup(func() { _ = freshOwner.Shutdown(context.WithoutCancel(t.Context())) })
+				handle, err = freshOwner.Runtime().CreateSession(t.Context(), session.New(session.WithID("after-restart")), SessionBinding{AgentName: "root"})
+				require.NoError(t, err)
+			}
+			hist := handle.(SessionTeamHistorian)
+			listed, err := hist.TeamHistory(t.Context(), TeamHistoryRequest{})
+			require.NoError(t, err)
+			require.Len(t, listed.Rows, 1)
+			req := TeamHistoryRequest{ID: listed.Rows[0].ID, Original: true}
+			preview, err := hist.TeamHistory(t.Context(), req)
+			require.NoError(t, err)
+			require.Contains(t, preview.Changes, "agents.root.description")
+			req.Expected = "stale"
+			_, err = hist.TeamHistory(t.Context(), req)
+			require.Error(t, err)
+			req.Expected = preview.Head
+			restored, err := hist.TeamHistory(t.Context(), req)
+			require.NoError(t, err)
+			require.True(t, restored.Restored)
+			got, err := rt.savedTeamBytes(t.Context())
+			require.NoError(t, err)
+			require.NotContains(t, string(got), "persisted description")
+			listed, err = hist.TeamHistory(t.Context(), TeamHistoryRequest{})
+			require.NoError(t, err)
+			require.Len(t, listed.Rows, 2)
 		})
 	}
 }

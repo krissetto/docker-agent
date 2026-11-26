@@ -73,6 +73,7 @@ type Item struct {
 
 func builtInSessionCommands() []Item {
 	cmds := []Item{
+		{ID: "session.team-history", Label: "Team history", SlashCommand: "/team-history", Description: "Browse saved team changes or preview a revision", Category: "Session", Immediate: true, Execute: func(arg string) tea.Cmd { return core.CmdHandler(messages.TeamHistoryMsg{Argument: arg}) }},
 		{ID: "session.todos", Label: "Todos", SlashCommand: "/todos", Description: "Edit todo status or remove items in the current scope", Category: "Session", Immediate: true, Execute: func(string) tea.Cmd { return core.CmdHandler(messages.OpenTodosMsg{}) }},
 		{
 			ID:           "session.resume",

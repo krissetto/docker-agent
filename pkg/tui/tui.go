@@ -1975,6 +1975,17 @@ func (m *appModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// --- Session browser ---
 
+	case messages.TeamHistoryMsg:
+		application, ctx := m.application, m.ctx()
+		origin := m.supervisor.ActiveID()
+		generation, _ := m.supervisor.RouteGeneration(origin)
+		return m, func() tea.Msg {
+			text, err := application.TeamHistory(ctx, msg.Argument)
+			if err != nil {
+				text = err.Error()
+			}
+			return messages.RoutedMsg{SessionID: origin, RouteGeneration: generation, Inner: dialog.OpenDialogMsg{Model: dialog.NewPanelDetailsDialog("Team history", strings.Split(text, "\n"))}}
+		}
 	case messages.OpenSessionBrowserMsg:
 		return m.handleOpenSessionBrowser()
 

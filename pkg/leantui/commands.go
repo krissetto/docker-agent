@@ -25,6 +25,7 @@ func builtinCommands() []ui.Command {
 		{Name: "tools", Desc: "Inspect toolsets and tools", Kind: ui.CmdBuiltin},
 		{Name: "skills", Desc: "List current agent skills", Kind: ui.CmdBuiltin},
 		{Name: "toolset-restart", Desc: "Restart a toolset: /toolset-restart <name>", Kind: ui.CmdBuiltin},
+		{Name: "team-history", Desc: "Browse saved team changes or preview a revision", Kind: ui.CmdBuiltin},
 		{Name: "snapshots", Desc: "List captured snapshots", Kind: ui.CmdBuiltin},
 		{Name: "undo", Desc: "Restore the latest snapshot: /undo confirm", Kind: ui.CmdBuiltin},
 		{Name: "shell", Desc: "Run a shell command: /shell <command>", Kind: ui.CmdBuiltin},

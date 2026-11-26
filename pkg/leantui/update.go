@@ -409,6 +409,9 @@ func (m *model) handleSlash(ctx context.Context, text string, mode busySubmitMod
 	case "help":
 		m.commitHelp()
 		return true
+	case "team-history":
+		m.reportCapability(m.app.TeamHistory(ctx, rest))
+		return true
 	case "sessions":
 		m.handleSessionsCommand(ctx, rest)
 		return true

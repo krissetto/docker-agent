@@ -19,6 +19,7 @@ type TeamEditPersistFunc func(context.Context, string, config.Source) (string, e
 type TeamEditPersistence struct {
 	ExpectedSourceRevision string
 	Persist                TeamEditPersistFunc
+	ReadSaved              func(context.Context) ([]byte, error)
 	mu                     sync.Mutex
 }
 

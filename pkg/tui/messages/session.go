@@ -127,3 +127,5 @@ type (
 	// an exact recorded path, a relative path, or a unique base name.
 	DropAttachedFileMsg struct{ Path string }
 )
+
+type TeamHistoryMsg struct{ Argument string }

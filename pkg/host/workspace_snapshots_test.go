@@ -24,6 +24,7 @@ import (
 	"github.com/docker/docker-agent/pkg/modelsdev"
 	"github.com/docker/docker-agent/pkg/runtime"
 	"github.com/docker/docker-agent/pkg/session"
+	"github.com/docker/docker-agent/pkg/session/sqlitestore"
 	"github.com/docker/docker-agent/pkg/teamloader"
 	"github.com/docker/docker-agent/pkg/tools"
 	"github.com/docker/docker-agent/pkg/tools/builtin/teamedit"
@@ -198,7 +199,10 @@ agents:
 	catalog, err := modelsdev.NewStore(modelsdev.WithCache(filepath.Join(t.TempDir(), "catalog.json")), modelsdev.WithKnownProvider(func(string) bool { return false }))
 	require.NoError(t, err)
 	runConfig := &config.RuntimeConfig{Config: config.Config{WorkingDir: workspace, TeamEditMode: "restricted"}, ModelsDevStoreOverride: catalog, EnvProviderForTests: environment.NewEnvListProvider([]string{"OPENAI_API_KEY=fake-provider-only"})}
-	owner, err := NewSessionRuntime(t.Context(), config.NewFileSource(path), runConfig, session.NewInMemorySessionStore(), RuntimeOptions{WorkingDir: workspace, LoaderOptions: []teamloader.Opt{teamloader.WithProviderRegistry(registry), teamloader.WithToolsetRegistry(teamloader.NewToolsetRegistry(map[string]teamloader.ToolsetCreator{teamedit.ToolsetType: teamedit.Creator}))}})
+	store, err := sqlitestore.New(t.Context(), filepath.Join(t.TempDir(), "session.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	owner, err := NewSessionRuntime(t.Context(), config.NewFileSource(path), runConfig, store, RuntimeOptions{WorkingDir: workspace, LoaderOptions: []teamloader.Opt{teamloader.WithProviderRegistry(registry), teamloader.WithToolsetRegistry(teamloader.NewToolsetRegistry(map[string]teamloader.ToolsetCreator{teamedit.ToolsetType: teamedit.Creator}))}})
 	require.NoError(t, err)
 	defer func() { require.NoError(t, owner.Shutdown(context.WithoutCancel(t.Context()))) }()
 	handle, err := owner.Runtime().CreateSession(t.Context(), session.New(session.WithID("host-team-edit-call"), session.WithSafetyPolicy(session.SafetyPolicyAutonomous)), runtime.SessionBinding{AgentName: "root"})

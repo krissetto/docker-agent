@@ -83,7 +83,7 @@ func (r *LocalRuntime) handleTeamEdit(ctx context.Context, sourceID string, call
 		if call.Revision == "" || call.Revision != base.ID {
 			return nil, fmt.Errorf("team source revision conflict; inspect the current revision and retry")
 		}
-		receipt, err := persistTeamEditSource(ctx, r.teamEdit.editor, base, r.teamEdit.persistence)
+		receipt, err := r.saveTeamRevision(ctx, sourceID, sess.ID, actor.AgentKey, base, false)
 		if err != nil {
 			return nil, err
 		}
@@ -133,19 +133,6 @@ func (r *LocalRuntime) handleTeamEdit(ctx context.Context, sourceID string, call
 
 func (r *LocalRuntime) buildAndPublishEditedEnvironment(ctx context.Context, identity executionIdentity, result teamdef.EditResult, candidate config.Source, commitSource func() error) error {
 	old := identity.environment.Environment()
-	recorder, ok := r.sessionStore.(session.TeamEditRecorder)
-	if !ok {
-		return errors.New("team edit requires durable session history")
-	}
-	previous, err := r.teamEdit.editor.Source().SourceForLoad(result.BaseRevision)
-	if err != nil {
-		return err
-	}
-	fields, err := changedTeamFields(ctx, previous, candidate)
-	if err != nil {
-		return err
-	}
-	sessionID := identity.driver.sessionID()
 	loaderOptions := append([]teamloader.Opt(nil), r.teamEdit.loaderOptions...)
 	if r.teamEdit.toolsetPool != nil {
 		loaderOptions = append(loaderOptions, teamloader.WithToolsetLeasePool(r.teamEdit.toolsetPool, r.teamEdit.poolScope))
@@ -161,16 +148,12 @@ func (r *LocalRuntime) buildAndPublishEditedEnvironment(ctx context.Context, ide
 		_ = next.Discard(context.WithoutCancel(ctx))
 		return fmt.Errorf("prepared team environment identity does not match the edit receipt")
 	}
-	publish := func() error {
-		err := recorder.RecordTeamEdit(ctx, session.TeamEditRecord{Revision: result.Revision.ID, ParentRevision: result.BaseRevision.ID, TeamID: result.TeamID, SessionID: sessionID, Actor: result.ActorStableID, Operation: string(result.Operation), ChangedFields: fields})
-		if err != nil {
-			return fmt.Errorf("recording team edit: %w", err)
-		}
-		return commitSource()
-	}
-	if err := r.teamEnvironments.PublishWithCommit(old.SourceID(), old.RevisionID(), next, publish); err != nil {
+	if err := r.teamEnvironments.PublishWithCommit(old.SourceID(), old.RevisionID(), next, commitSource); err != nil {
 		_ = next.Discard(context.WithoutCancel(ctx))
 		return err
+	}
+	if identity.driver == nil {
+		return nil
 	}
 	_ = identity.driver.ownerCall(context.WithoutCancel(ctx), func() error {
 		if identity.driver.generation == identity.generation {

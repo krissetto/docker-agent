@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -622,4 +623,12 @@ func TestAttachDropCompletion_QueriesFreshOnEachCall(t *testing.T) {
 	require.Len(t, second, 2, "must reflect the current attachment list, not the one captured at attach time")
 	assert.Equal(t, "/repo/notes.md", second[0].Label)
 	assert.Equal(t, "/repo/plan.md", second[1].Label)
+}
+
+func TestTeamHistorySlashDispatch(t *testing.T) {
+	for _, arg := range []string{"", "7", "confirm"} {
+		cmd := newTestParser().Parse(strings.TrimSpace("/team-history " + arg))
+		require.NotNil(t, cmd)
+		require.Equal(t, messages.TeamHistoryMsg{Argument: arg}, cmd())
+	}
 }

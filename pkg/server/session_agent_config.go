@@ -27,3 +27,23 @@ func (s *Server) canonicalSessionAgentConfig(c echo.Context) error {
 	}
 	return c.JSON(http.StatusOK, info)
 }
+
+func (s *Server) canonicalTeamHistory(c echo.Context) error {
+	var req runtime.TeamHistoryRequest
+	if err := decodeSessionJSON(c, &req); err != nil {
+		return sessionRequestError("invalid history request")
+	}
+	h, err := s.sessionByID(c.Request().Context(), c.Param("id"))
+	if err != nil {
+		return sessionHTTPError(err)
+	}
+	hist, ok := h.(runtime.SessionTeamHistorian)
+	if !ok {
+		return sessionHTTPError(runtime.UnsupportedSessionOperation(h.ID(), "team_history"))
+	}
+	out, err := hist.TeamHistory(c.Request().Context(), req)
+	if err != nil {
+		return sessionHTTPError(err)
+	}
+	return c.JSON(http.StatusOK, out)
+}

@@ -141,19 +141,14 @@ func TestEditableSourceBoundsInMemoryRevisionHistory(t *testing.T) {
 	source, err := NewEditableSource(t.Context(), config.NewBytesSource("team.yaml", []byte("agents: {root: {instruction: one}}\n")))
 	require.NoError(t, err)
 	first := source.CurrentRevision()
-	for i := range maxEditableRevisions {
-		if i == 999 {
-			_, err := source.SourceForLoad(first)
-			require.NoError(t, err)
-		}
+	for i := range 3 {
 		current := source.CurrentRevision()
 		_, err := source.commit(current, []byte(fmt.Sprintf("agents: {root: {instruction: %d}}\n", i)))
 		require.NoError(t, err)
 	}
 	_, err = source.SourceForLoad(first)
 	require.ErrorContains(t, err, "unknown editable source revision")
-	assert.GreaterOrEqual(t, len(source.revisions), 1000)
-	assert.Len(t, source.revisions, maxEditableRevisions)
+	assert.Len(t, source.revisions, 1)
 }
 
 func TestEditableSourceNeedsExplicitWritableCapability(t *testing.T) {

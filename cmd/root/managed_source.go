@@ -451,7 +451,33 @@ func (c *managedSourceCoordinator) Persistence(source config.Source) *runtime.Te
 	if !ok {
 		return nil
 	}
-	return &runtime.TeamEditPersistence{ExpectedSourceRevision: managed.revision, Persist: func(ctx context.Context, expected string, candidate config.Source) (string, error) {
+	return &runtime.TeamEditPersistence{ExpectedSourceRevision: managed.revision, ReadSaved: func(ctx context.Context) ([]byte, error) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		sourceID := managed.SourceID()
+		dir := filepath.Join(managedSourceDir(c.state), sourceStorageKey(sourceID))
+		raw, err := managedRead(filepath.Join(dir, "identity.json"))
+		if err != nil {
+			return nil, err
+		}
+		var id persistedSourceIdentity
+		if json.Unmarshal(raw, &id) != nil || id.SourceID != sourceID {
+			return nil, errors.New("invalid managed source identity")
+		}
+		head, err := readSourceHead(filepath.Join(dir, "current"), sourceID, id.Path)
+		if err != nil {
+			return nil, err
+		}
+		m, err := managedReadManifestAt(sourceRevisionPath(c.state, sourceID, head.Revision))
+		if err != nil {
+			return nil, err
+		}
+		digest, err := m.Digest()
+		if err != nil || digest != head.Revision {
+			return nil, errors.New("invalid managed source revision")
+		}
+		return m.FrozenSource().Read(ctx)
+	}, Persist: func(ctx context.Context, expected string, candidate config.Source) (string, error) {
 		return c.persist(ctx, managed, expected, candidate)
 	}}
 }

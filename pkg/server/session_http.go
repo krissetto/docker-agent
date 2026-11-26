@@ -84,6 +84,7 @@ func (s *Server) registerCanonicalSessionRoutes(group *echo.Group) {
 	group.GET("/:id/tools", s.canonicalSessionTools)
 	group.GET("/:id/agent-info", s.canonicalSessionAgentInfo)
 	group.GET("/:id/agent-config", s.canonicalSessionAgentConfig)
+	group.POST("/:id/team-history", s.canonicalTeamHistory)
 	group.POST("/:id/toolsets/restart", s.canonicalRestartToolset)
 	group.GET("/:id/permissions", s.canonicalSessionPermissions)
 	group.GET("/:id/mcp/prompts", s.canonicalSessionPrompts)

@@ -762,6 +762,12 @@ func getAllMigrations() []Migration {
           revision TEXT PRIMARY KEY NOT NULL, parent_revision TEXT NOT NULL, team_id TEXT NOT NULL,
           session_id TEXT NOT NULL, actor TEXT NOT NULL, operation TEXT NOT NULL, changed_fields TEXT NOT NULL,
           created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));`, DownSQL: `DROP TABLE team_edit_history;`},
+		{ID: 45, Name: "045_saved_teams", Description: "Keep source-scoped team save history and interrupted save intents", UpSQL: `CREATE TABLE saved_teams (
+ id INTEGER PRIMARY KEY, source TEXT NOT NULL, actor TEXT NOT NULL, session_id TEXT NOT NULL,
+ before_hash TEXT NOT NULL, after_hash TEXT NOT NULL, original BLOB NOT NULL, snapshot BLOB NOT NULL,
+ fields TEXT NOT NULL, committed INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
+ CREATE INDEX saved_teams_source ON saved_teams(source,id);
+ CREATE UNIQUE INDEX saved_teams_pending ON saved_teams(source) WHERE committed=0;`, DownSQL: `DROP TABLE saved_teams;`},
 	}
 }
 

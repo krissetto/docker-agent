@@ -1263,6 +1263,26 @@ func (e *Editor) ReplaceCoordinated(ctx context.Context, base Revision, actor Ac
 	if e.mode != EditAuthorityFull {
 		return EditResult{}, errors.New("whole-document replacement requires trusted full-edit authority")
 	}
+	return e.replaceValidated(ctx, base, actor, authoredYAML, dryRun, coordinator)
+}
+
+func (e *Editor) RestoreCoordinated(ctx context.Context, base Revision, actor ActorRef, snapshot []byte, coordinator PublishCoordinator) (EditResult, error) {
+	src, err := e.Source().SourceForLoad(base)
+	if err != nil {
+		return EditResult{}, err
+	}
+	data, err := src.Read(ctx)
+	if err != nil {
+		return EditResult{}, err
+	}
+	candidate, _, err := e.RestoreCandidate(base, actor, data, snapshot)
+	if err != nil {
+		return EditResult{}, err
+	}
+	return e.replaceValidated(ctx, base, actor, candidate, false, coordinator)
+}
+
+func (e *Editor) replaceValidated(ctx context.Context, base Revision, actor ActorRef, authoredYAML []byte, dryRun bool, coordinator PublishCoordinator) (EditResult, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if err := e.validateActor(actor); err != nil {
@@ -1662,9 +1682,7 @@ func (s *EditableSource) commit(base Revision, data []byte) (Revision, error) {
 		return Revision{}, err
 	}
 	s.revisions[revision.ID] = slices.Clone(data)
+	delete(s.revisions, base.ID)
 	s.current = revision
-	if len(s.revisions) > maxEditableRevisions {
-		evictOldEditableRevisions(s.revisions, revision.ID)
-	}
 	return revision, nil
 }

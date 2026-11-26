@@ -65,14 +65,14 @@ func TestEditorPatchesOnlyAuthoredFieldsAndKeepsCommentsPlaceholders(t *testing.
 	e := testEditor(t, config.NewBytesSource("team.yaml", []byte(data)), &calls)
 	base := e.CurrentRevision()
 	actor := testActor(e, "root")
-	revision, err := e.Patch(t.Context(), base, actor, AgentPatch{AgentKey: "worker", Instruction: new("New instructions.")})
-	require.NoError(t, err)
-	assert.Equal(t, 1, calls)
 	before, err := e.Source().SourceForLoad(base)
 	require.NoError(t, err)
 	beforeBytes, err := before.Read(t.Context())
 	require.NoError(t, err)
 	assert.Contains(t, string(beforeBytes), "Do work.")
+	revision, err := e.Patch(t.Context(), base, actor, AgentPatch{AgentKey: "worker", Instruction: new("New instructions.")})
+	require.NoError(t, err)
+	assert.Equal(t, 1, calls)
 	current, err := e.Source().SourceForLoad(revision)
 	require.NoError(t, err)
 	currentBytes, err := current.Read(t.Context())
@@ -648,4 +648,32 @@ agents: {root: {model: openai/root, instruction: after}}
 	result, err := e.ReplaceCoordinated(t.Context(), base, actor, candidate, false, func(_ EditResult, _ config.Source, publishSource func() error) error { return publishSource() })
 	require.NoError(t, err)
 	assert.Equal(t, result.Revision, e.CurrentRevision())
+}
+
+func TestSavedTeamSnapshotKeepsProtectedValuesOutOfDatabase(t *testing.T) {
+	data := []byte("version: \"16\"\n# private-comment\nproviders: {private: {base_url: 'https://private.example', token_key: PRIVATE_VALUE}}\nagents: {root: {instruction: before}}\n")
+	snap, err := TeamSaveSnapshot(data)
+	require.NoError(t, err)
+	for _, private := range []string{"private-comment", "private.example", "PRIVATE_VALUE"} {
+		require.NotContains(t, string(snap), private)
+	}
+	require.Contains(t, string(snap), "before")
+}
+
+func TestFullRestoreSavedTeamBudget(t *testing.T) {
+	start := []byte("version: \"16\"\nagents:\n  root:\n    model: openai/test\n")
+	src := config.NewBytesSource("team.yaml", start)
+	editor := fullEditor(t, src, func(context.Context, config.Source) error { return nil }, nil)
+	historical := append([]byte("budget:\n  max_tokens: 42\n"), start...)
+	snap, err := TeamSaveSnapshot(historical)
+	require.NoError(t, err)
+	base := editor.CurrentRevision()
+	_, err = editor.RestoreCoordinated(t.Context(), base, testActor(editor, "root"), snap, nil)
+	require.NoError(t, err)
+	c, err := editor.Source().SourceForLoad(editor.CurrentRevision())
+	require.NoError(t, err)
+	got, err := config.Load(t.Context(), c)
+	require.NoError(t, err)
+	require.NotNil(t, got.Budget)
+	require.EqualValues(t, 42, got.Budget.MaxTokens)
 }
