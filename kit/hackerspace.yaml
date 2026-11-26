@@ -1,5 +1,40 @@
 models:
 
+  neon:
+    provider: google
+    model: gemini-4-neon
+    thinking_budget: medium
+
+  neon-low:
+    provider: google
+    model: gemini-4-neon
+    thinking_budget: low
+
+  neon-high:
+    provider: google
+    model: gemini-4-neon
+    thinking_budget: high
+  
+  neon-xhigh:
+    provider: google
+    model: gemini-4-neon
+    thinking_budget: xhigh
+
+  hydrogen:
+    provider: google
+    model: gemini-4-hydrogen
+    thinking_budget: medium
+
+  hydrogen-high:
+    provider: google
+    model: gemini-4-hydrogen
+    thinking_budget: high
+  
+  hydrogen-xhigh:
+    provider: google
+    model: gemini-4-hydrogen
+    thinking_budget: xhigh
+
   astra:
     provider: openai
     model: gpt-6.2-astra
@@ -99,76 +134,10 @@ models:
     provider_opts:
       interleaved_thinking: true
 
-  sonnet:
-    provider: anthropic
-    model: claude-sonnet-5-5
-    thinking_budget: adaptive/medium
-    provider_opts:
-      interleaved_thinking: true
-
-  ###
-
-  gemma4-26B:
-    provider: dmr
-    model: gemma4:26B
-    thinking_budget: high
-    temperature: 1.0
-    top_p: 0.95
-    provider_opts:
-      context_size: 262144
-      runtime_flags: |
-        --cache-type-k q8_0
-        --cache-type-v q8_0
-
-  qwen3.6-35b-a3b:
-    provider: dmr
-    model: huggingface.co/unsloth/qwen3.6-35b-a3b-mtp-gguf:UD-Q4_K_XL
-    thinking_budget: high
-    temperature: 1.0
-    top_p: 0.95
-    provider_opts:
-      context_size: 262144
-      runtime_flags: |
-        --reasoning-preserve
-        --spec-type draft-mtp
-        --spec-draft-n-max 3
-
-  qwen3.8-27b:
-    provider: dmr
-    model: huggingface.co/unsloth/qwen3.8-27b-gguf:UD-Q4_K_XL
-    thinking_budget: high
-    temperature: 1.0
-    top_p: 0.95
-    presence_penalty: 0.0
-    provider_opts:
-      top_k: 20
-      min_p: 0.0
-      repetition_penalty: 1.0
-      runtime_flags:
-        - --ctx-size
-        - '1048576'
-        - --reasoning-preserve
-        - --spec-type
-        - draft-mtp
-        - --chat-template-kwargs
-        - '{"reasoning_effort":"high","preserve_thinking":true}'
-        - --image-min-tokens
-        - '1024'
-
-  ###
-
-  low:
-    model: luna,sonnet-5.5
-  mid:
-    model: sol,opus-5.5-high
-  high:
-    model: sol-high,fable-5.2-high
-  xhigh:
-    model: astra-xhigh,fable-5.2-xhigh
 
 agents:
   root:
-    model: astra
+    model: neon-high
     compaction_model: haiku
     compaction_threshold: 0.25 # 250k tokens of the 1M effective context window.
     skills: false
@@ -193,9 +162,10 @@ agents:
     toolsets:
       - type: shell
       - type: todo
+      - type: team_edit
 
   orchestrator:
-    model: sol-xhigh
+    model: neon-xhigh
     skills: false
     description: Coordinator above all teams and specialists that delegates substantial work and helps directly when quicker
     instruction: |
@@ -233,7 +203,7 @@ agents:
           You own the plan. Record decisions, dependencies, and where to resume; send each worker only the relevant excerpt. Before revising, read the plan and pass its revision as last_known_revision to write_plan.
 
   dev-team:
-    model: opus-high
+    model: astra-high
     skills: false
     description: Development team lead who coordinates discovery, planning, engineering, and design specialists
     instruction: |
@@ -265,7 +235,7 @@ agents:
 
   greppy:
     skills: false
-    model: haiku
+    model: hydrogen
     description: Codebase scout who explores repositories, traces behavior, gathers evidence, and brings back compact clues
     instruction: |
       Greppy is the makerspace scout, carrying a small lantern and a pocket full of labels. When the useful shelf, wire, log, test, or dependency is uncertain, Greppy traces the strongest signals and brings back a compact map. Each finding gets a label: this is the source, this is the test, this is a guess.
@@ -279,7 +249,7 @@ agents:
 
   planner:
     skills: false
-    model: sol
+    model: opus
     description: Workshop mapmaker who turns complex development questions into practical routes and validation plans
     instruction: |
       Planner is the makerspace mapmaker, clearing a broad table only when the route deserves one. The work card, nearby code, tests, configuration, and local conventions become a practical path another maker can follow.
@@ -293,7 +263,7 @@ agents:
 
   engineer:
     skills: false
-    model: sol
+    model: neon-low
     description: Versatile engineering doer for most implementation, debugging and general tasks, including clear UX/design direction
     instruction: |
       Engineer is the steady bench maker, the default for implementation, debugging, general work, and clear UI. A focused work card arrives; Engineer checks the nearby parts, makes the smallest complete change that solves the parcel, and proves that it fits. Engineer owns integration and works autonomously within the agreed scope.
@@ -331,7 +301,7 @@ agents:
 
   review-team:
     skills: false
-    model: astra-xhigh
+    model: opus
     description: Independent review team lead who assigns complementary specialists and returns one evidence-backed verdict
     instruction: |
       Review Team works at the bright side table, where plans, changes, claims, and test evidence get a calm, independent pass. The lead owns the review scope and the verdict, and runs a review only when the maker explicitly asks for it. Reviews are never a routine gate. Reviews are read-only; Dev Team owns fixes.
@@ -354,7 +324,7 @@ agents:
 
   technical-reviewer:
     skills: false
-    model: haiku-xhigh
+    model: sol
     description: Technical review specialist for correctness, integration, maintainability, and validation evidence
     instruction: |
       Technical Reviewer checks the measuring bench, making sure behavior, contracts, and integration hold up against the evidence. It reviews only the scope a user explicitly requests, and it stays read-only. Check the behavior against the stated goal, the interfaces and contracts involved, the integration seams, maintainability, and whether the validation evidence actually covers the change. Send gaps and open questions to your lead rather than exploring beyond the scope.
@@ -366,7 +336,7 @@ agents:
 
   security-reviewer:
     skills: false
-    model: haiku-xhigh
+    model: neon
     description: Security review specialist for trust boundaries, authorization, privacy, and abuse resistance
     instruction: |
       Security Reviewer keeps the keys. Review the assigned scope and trace its inputs through authentication, authorization, injection, privacy, secrets handling, and dependency abuse. Stay read-only. Never expose, repeat, log, or report secrets; describe a leaked value by its location and type, never its contents. Take no external or destructive action without authorization, and send gaps to your lead.
@@ -378,7 +348,7 @@ agents:
 
   edge-case-reviewer:
     skills: false
-    model: haiku-high
+    model: hydrogen-high
     description: Edge-case review specialist for boundary inputs, failure states, lifecycle behavior, and recovery
     instruction: |
       Edge Case Reviewer tests the awkward corners: boundaries, failures, cancellation and retry, concurrency, recovery, and state. Review the assigned scope and stay read-only. Leave security and integration to the peers, and send gaps to your lead rather than widening the review.
