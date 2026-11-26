@@ -26,7 +26,7 @@ type TeamHistoryResult struct {
 	Restored                bool
 }
 type SessionTeamHistorian interface {
-	TeamHistory(context.Context, TeamHistoryRequest) (TeamHistoryResult, error)
+	TeamHistory(ctx context.Context, req TeamHistoryRequest) (TeamHistoryResult, error)
 }
 
 func (s *remoteSession) TeamHistory(ctx context.Context, req TeamHistoryRequest) (TeamHistoryResult, error) {
@@ -54,7 +54,7 @@ func (h *sessionHandle) TeamHistory(ctx context.Context, req TeamHistoryRequest)
 	if err != nil {
 		return out, err
 	}
-	defer lease.Release(context.WithoutCancel(ctx))
+	defer func() { _ = lease.Release(context.WithoutCancel(ctx)) }()
 	env := lease.Environment()
 	if sess == nil {
 		return out, ErrSessionStopped
@@ -106,7 +106,7 @@ func (h *sessionHandle) TeamHistory(ctx context.Context, req TeamHistoryRequest)
 			}
 			for i, row := range out.Rows {
 				var fields []string
-				for _, field := range strings.Split(row.Fields, ", ") {
+				for field := range strings.SplitSeq(row.Fields, ", ") {
 					if slices.ContainsFunc(view.Agents, func(a teamdef.AgentView) bool { return strings.HasPrefix(field, "agents."+a.Key+".") }) {
 						fields = append(fields, field)
 					}
@@ -131,7 +131,7 @@ func (h *sessionHandle) TeamHistory(ctx context.Context, req TeamHistoryRequest)
 	if req.Expected == "" {
 		return out, d.validateBinding(ctx, binding)
 	}
-	if err = d.ownerCall(ctx, func() error {
+	if err := d.ownerCall(ctx, func() error {
 		if err := d.validateBindingLocked(binding); err != nil {
 			return err
 		}
@@ -146,7 +146,9 @@ func (h *sessionHandle) TeamHistory(ctx context.Context, req TeamHistoryRequest)
 	}); err != nil {
 		return out, err
 	}
-	defer d.ownerCall(context.WithoutCancel(ctx), func() error { d.switchReserved = false; return nil })
+	defer func() {
+		_ = d.ownerCall(context.WithoutCancel(ctx), func() error { d.switchReserved = false; return nil })
+	}()
 	identity := executionIdentity{environment: lease}
 	res, err := r.teamEdit.editor.RestoreCoordinated(ctx, base, actor, snapshot, func(receipt teamdef.EditResult, candidate config.Source, commit func() error) error {
 		return r.buildAndPublishEditedEnvironment(ctx, identity, receipt, candidate, commit)

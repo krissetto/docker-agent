@@ -451,7 +451,13 @@ func (c *managedSourceCoordinator) Persistence(source config.Source) *runtime.Te
 	if !ok {
 		return nil
 	}
-	return &runtime.TeamEditPersistence{ExpectedSourceRevision: managed.revision, ReadSaved: func(ctx context.Context) ([]byte, error) {
+	return &runtime.TeamEditPersistence{ExpectedSourceRevision: managed.revision, SavedRepresentation: func(ctx context.Context, candidate config.Source) ([]byte, error) {
+		m, err := snapshot.Snapshot(ctx, candidate, snapshot.Options{Startup: managed.manifest.Startup(), Resolve: pinnedSourceResolver(managed.manifest)})
+		if err != nil {
+			return nil, err
+		}
+		return m.FrozenSource().Read(ctx)
+	}, ReadSaved: func(ctx context.Context) ([]byte, error) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		sourceID := managed.SourceID()

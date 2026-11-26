@@ -34,7 +34,7 @@ func (r *LocalRuntime) withTeamHistory(ctx context.Context, source string, fn fu
 		if err != nil {
 			return err
 		}
-		if err = store.ReconcileTeamSave(ctx, source, fmt.Sprintf("%x", sha256.Sum256(before))); err != nil {
+		if err := store.ReconcileTeamSave(ctx, source, fmt.Sprintf("%x", sha256.Sum256(before))); err != nil {
 			return err
 		}
 		return fn(store, before)
@@ -49,7 +49,11 @@ func (r *LocalRuntime) saveTeamRevision(ctx context.Context, source, sessionID, 
 		if err != nil {
 			return err
 		}
-		data, err := src.Read(ctx)
+		read := src.Read
+		if p := r.teamEdit.persistence; p != nil && p.SavedRepresentation != nil {
+			read = func(ctx context.Context) ([]byte, error) { return p.SavedRepresentation(ctx, src) }
+		}
+		data, err := read(ctx)
 		if err != nil {
 			return err
 		}
@@ -69,7 +73,7 @@ func (r *LocalRuntime) saveTeamRevision(ctx context.Context, source, sessionID, 
 		if err != nil {
 			return err
 		}
-		fields, err := changedTeamFields(ctx, config.NewBytesSource("team.yaml", before), src)
+		fields, err := changedTeamFields(ctx, config.NewBytesSource("team.yaml", before), config.NewBytesSource("team.yaml", data))
 		if err != nil {
 			return err
 		}

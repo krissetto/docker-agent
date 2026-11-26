@@ -147,6 +147,7 @@ func TestBoundCapabilitiesNeverUseGlobalTeamFallback(t *testing.T) {
 
 type historyTestHandle struct {
 	*projectionSession
+
 	last runtime.TeamHistoryRequest
 }
 

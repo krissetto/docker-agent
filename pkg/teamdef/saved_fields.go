@@ -14,7 +14,7 @@ import (
 	"github.com/goccy/go-yaml/ast"
 )
 
-// Only authored, editable data belongs in session.db. Fingerprint the rest so a
+// SavedFields contains authored, editable data. Fingerprint the rest so a
 // restore never silently substitutes today's protected settings for older ones.
 type SavedFields struct {
 	Full      json.RawMessage           `json:"full,omitempty"`
@@ -57,7 +57,7 @@ func safeDocument(doc map[string]any) bool {
 						return false
 					}
 					for k, v := range ts {
-						if k != "type" && !(k == "models" && ts["type"] == "model_picker") {
+						if k != "type" && (k != "models" || ts["type"] != "model_picker") {
 							return false
 						}
 						if !safeValues(v) {
@@ -116,7 +116,7 @@ func captureFields(data []byte) (SavedFields, map[string]any, error) {
 	if err != nil {
 		return SavedFields{}, nil, err
 	}
-	if err = json.Unmarshal(raw, &masked); err != nil {
+	if err := json.Unmarshal(raw, &masked); err != nil {
 		return SavedFields{}, nil, err
 	}
 	s := SavedFields{Version: 1, Agents: map[string]map[string]any{}}
@@ -171,7 +171,7 @@ func TeamSaveSnapshot(data []byte) ([]byte, error) {
 	return json.Marshal(s)
 }
 
-// A restricted restore may change only reachable agents' ordinary patch fields.
+// RestoreCandidate previews a revision under the current actor’s permissions.
 func (e *Editor) RestoreCandidate(base Revision, actor ActorRef, data, snapshot []byte) ([]byte, []string, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -220,7 +220,7 @@ func (e *Editor) RestoreCandidate(base Revision, actor ActorRef, data, snapshot 
 	}
 	restricted := e.mode == EditAuthorityRestricted
 	if restricted {
-		if err = e.actorPresent(root, actor); err != nil {
+		if err := e.actorPresent(root, actor); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -265,7 +265,7 @@ func (e *Editor) RestoreCandidate(base Revision, actor ActorRef, data, snapshot 
 	}
 	before, _ := json.Marshal(live.Budget)
 	after, _ := json.Marshal(target.Budget)
-	if !bytes.Equal(before, after) && !(len(live.Budget) == 0 && len(target.Budget) == 0) {
+	if !bytes.Equal(before, after) && (len(live.Budget) != 0 || len(target.Budget) != 0) {
 		if restricted {
 			return nil, nil, errors.New("budget restore requires full edit permission")
 		}
@@ -291,7 +291,7 @@ func (e *Editor) RestoreCandidate(base Revision, actor ActorRef, data, snapshot 
 			}
 			value := mappingValueMust(tmp, "budget").node.(*ast.MappingNode)
 			value.SetIsFlowStyle(true)
-			if err = appendMapping(root, "budget", value); err != nil {
+			if err := appendMapping(root, "budget", value); err != nil {
 				return nil, nil, err
 			}
 		}

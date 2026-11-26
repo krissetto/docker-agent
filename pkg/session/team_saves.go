@@ -13,12 +13,12 @@ type TeamSave struct {
 	Actor, SessionID, Created, Fields string
 }
 type TeamSaveStore interface {
-	WithSaveLock(context.Context, func() error) error
-	ReconcileTeamSave(context.Context, string, string) error
-	BeginTeamSave(context.Context, string, TeamSave, string, string, []byte, []byte) (int64, error)
-	FinishTeamSave(context.Context, string, int64, bool) error
-	TeamSaves(context.Context, string) ([]TeamSave, error)
-	TeamSaveSnapshot(context.Context, string, int64, bool) ([]byte, error)
+	WithSaveLock(ctx context.Context, fn func() error) error
+	ReconcileTeamSave(ctx context.Context, source, actual string) error
+	BeginTeamSave(ctx context.Context, source string, row TeamSave, before, after string, original, snapshot []byte) (int64, error)
+	FinishTeamSave(ctx context.Context, source string, id int64, committed bool) error
+	TeamSaves(ctx context.Context, source string) ([]TeamSave, error)
+	TeamSaveSnapshot(ctx context.Context, source string, id int64, original bool) ([]byte, error)
 }
 
 func (s *SQLiteSessionStore) WithSaveLock(ctx context.Context, fn func() error) error {
@@ -33,8 +33,7 @@ func (s *SQLiteSessionStore) WithSaveLock(ctx context.Context, fn func() error) 
 	if err := lock.Lock(ctx); err != nil {
 		return err
 	}
-	defer lock.Unlock()
-	return fn()
+	return errors.Join(fn(), lock.Unlock())
 }
 
 func (s *SQLiteSessionStore) ReconcileTeamSave(ctx context.Context, source, actual string) error {
