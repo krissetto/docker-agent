@@ -96,6 +96,12 @@ func (m *model) placementText(row placedRow, width int) string {
 		text = m.todoHoverText(row)
 	case row.action == ClickQueuedMessage:
 		text = m.actionRowText(row.text, "queue:"+row.payload+":", row.queueControls, false)
+	case row.action == ClickSaveTeam:
+		text = m.teamSaveButton(width)
+	case row.id == "team-summary":
+		text = m.teamSummary(width)
+	case row.action == ClickTeamMember:
+		text = m.hoverText(text, "teammate:"+row.payload)
 	case row.id == "active-agent":
 		text = m.agentIdentityView(width)
 	case row.action == ClickModel:

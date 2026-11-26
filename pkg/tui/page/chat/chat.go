@@ -263,6 +263,8 @@ type chatPage struct {
 	// Foreign journal lifecycle events never affect its busy boundary.
 	ownedSkillOperation string
 	ownedSkillStream    bool
+	teamSaveSequence    uint64
+	teamSavePending     bool
 	teamAgentNames      []string // last team roster; a change re-renders cached messages with fresh agent colors
 	streamStartTime     time.Time
 	// pendingInteractions are the human interactions blocking the root turn,
@@ -871,6 +873,9 @@ func (p *chatPage) update(msg tea.Msg) (layout.Model, tea.Cmd) {
 		}
 	}
 	switch msg := msg.(type) {
+	case teamSaveResult:
+		cmd := p.finishTeamSave(msg)
+		return p, cmd
 	case msgtypes.PlanSidebarDataMsg:
 		updated, cmd := p.sidebar.Update(msg)
 		p.sidebar = updated.(sidebar.Model)

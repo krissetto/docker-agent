@@ -48,7 +48,10 @@ func (m *model) activeModelDetails() runtime.AgentDetails {
 }
 
 func (m *model) activeThinkingLabel() string {
-	details := m.activeModelDetails()
+	return thinkingLabel(m.activeModelDetails())
+}
+
+func thinkingLabel(details runtime.AgentDetails) string {
 	control := details.ThinkingControl()
 	level := control.Level
 	if level == "" {
@@ -109,7 +112,11 @@ func modelFooterSpans(model, thinking string, canCycle bool, budget int) []colla
 }
 
 func (m *model) modelSpans(width int) []collapsedSpan {
-	info := strings.Split(m.activeModelInfo(max(1, width)), "\n")
+	return agentModelSpans(m.activeModelInfo(max(1, width)), m.activeModelDetails(), width)
+}
+
+func agentModelSpans(modelInfo string, details runtime.AgentDetails, width int) []collapsedSpan {
+	info := strings.Split(modelInfo, "\n")
 	if len(info) == 0 || info[0] == "" {
 		return nil
 	}
@@ -118,7 +125,7 @@ func (m *model) modelSpans(width int) []collapsedSpan {
 	if len(info) > 1 {
 		provider = info[1]
 	}
-	for _, span := range modelFooterSpans(provider, m.activeThinkingLabel(), m.activeModelDetails().ThinkingControl().CanCycle, max(0, width)) {
+	for _, span := range modelFooterSpans(provider, thinkingLabel(details), details.ThinkingControl().CanCycle, max(0, width)) {
 		span.y = 1
 		spans = append(spans, span)
 	}
@@ -126,18 +133,24 @@ func (m *model) modelSpans(width int) []collapsedSpan {
 }
 
 func (m *model) modelRowView(width, row int) string {
+	return m.formatModelRow(m.modelSpans(width), row, true)
+}
+
+func (m *model) formatModelRow(spans []collapsedSpan, row int, active bool) string {
 	var model strings.Builder
 	column := 0
-	for _, span := range m.modelSpans(width) {
+	for _, span := range spans {
 		if span.y != row {
 			continue
 		}
 		text := span.text
-		switch span.action {
-		case ClickModel:
-			text = m.hoverText(text, "model")
-		case ClickThinkingLevel:
-			text = m.hoverText(text, "thinking-level")
+		if active {
+			switch span.action {
+			case ClickModel:
+				text = m.hoverText(text, "model")
+			case ClickThinkingLevel:
+				text = m.hoverText(text, "thinking-level")
+			}
 		}
 		gap := max(0, span.x-column)
 		model.WriteString(strings.Repeat(" ", gap))
@@ -164,8 +177,12 @@ func (m *model) modelClick(column, row, width int) ClickResult {
 }
 
 func (m *model) agentIdentityView(width int) string {
-	agent := ansi.Truncate(collapsedSingleLine(m.activeAgentName()), max(0, width), "…")
-	return styles.AgentIdentityStyle(m.activeAgentName(), false).Render(agent)
+	return agentIdentity(m.activeAgentName(), width)
+}
+
+func agentIdentity(name string, width int) string {
+	agent := ansi.Truncate(collapsedSingleLine(name), max(0, width), "…")
+	return styles.AgentIdentityStyle(name, false).Render(agent)
 }
 
 func (m *model) footerView(width int) string {

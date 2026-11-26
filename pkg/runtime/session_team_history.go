@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 )
 
 type TeamHistoryRequest struct {
+	Action   string `json:"action,omitempty"`
 	ID       int64
 	Original bool
 	Expected string
@@ -24,6 +26,7 @@ type TeamHistoryResult struct {
 	Rows                    []session.TeamSave
 	Changes                 []string
 	Restored                bool
+	Unsaved                 bool `json:"unsaved,omitempty"`
 }
 type SessionTeamHistorian interface {
 	TeamHistory(ctx context.Context, req TeamHistoryRequest) (TeamHistoryResult, error)
@@ -44,7 +47,16 @@ func (h *sessionHandle) TeamHistory(ctx context.Context, req TeamHistoryRequest)
 	if r.teamEdit == nil || r.teamEnvironments == nil {
 		return out, errors.New("team editing is unavailable")
 	}
-	if req.ID < 0 || req.ID == 0 && (req.Expected != "" || req.Original) {
+	switch req.Action {
+	case "status", "save":
+		if req.ID != 0 || req.Original || (req.Action == "save") != (req.Expected != "") {
+			return out, errors.New("invalid team save request")
+		}
+	case "":
+		if req.ID < 0 || req.ID == 0 && (req.Expected != "" || req.Original) {
+			return out, errors.New("invalid revision")
+		}
+	default:
 		return out, errors.New("invalid revision")
 	}
 	d := h.driver
@@ -85,6 +97,30 @@ func (h *sessionHandle) TeamHistory(ctx context.Context, req TeamHistoryRequest)
 		return out, errors.New("team changed; preview again")
 	}
 	out.SessionID, out.Source, out.Head = h.ID(), env.SourceID(), base.ID
+	if req.Action == "status" {
+		if _, ok := r.sessionStore.(session.TeamSaveStore); !ok {
+			return out, nil
+		}
+		if base.Generation > 1 {
+			before, err := r.savedTeamBytes(ctx)
+			if err != nil {
+				return out, err
+			}
+			working, err := r.teamSaveBytes(ctx, base)
+			if err != nil {
+				return out, err
+			}
+			out.Unsaved = !bytes.Equal(before, working)
+		}
+		return out, d.validateBinding(ctx, binding)
+	}
+	if req.Action == "save" {
+		if err := d.validateBinding(ctx, binding); err != nil {
+			return out, err
+		}
+		_, err := r.saveTeamRevision(ctx, out.Source, h.ID(), actor.AgentKey, base, false)
+		return out, err
+	}
 	var snapshot []byte
 	err = r.withTeamHistory(ctx, out.Source, func(store session.TeamSaveStore, _ []byte) error {
 		var err error

@@ -23,6 +23,7 @@ const (
 	TargetSidebarEditQueuedMessage
 	TargetSidebarRemoveQueuedMessage
 	TargetSidebarAgent
+	TargetSidebarSaveTeam
 	TargetSidebarPlan
 	TargetSidebarPlanBrowser
 	TargetSidebarPlanRefresh
@@ -46,6 +47,7 @@ type HitTest struct {
 	// SubagentID is the subagent node id when At() returns
 	// TargetSidebarSubagent; ParentSessionID is the parent tab's session id
 	// when it returns TargetSidebarParent.
+	TeamRevision         string
 	QueueTurnID          string
 	SubagentID           string
 	BackgroundToolCallID string
@@ -174,7 +176,10 @@ func (h *HitTest) sidebarClickTarget(x, y int) MouseTarget {
 	case sidebar.ClickRemoveQueuedMessage:
 		h.QueueTurnID = agentName
 		return TargetSidebarRemoveQueuedMessage
-	case sidebar.ClickAgent:
+	case sidebar.ClickSaveTeam:
+		h.TeamRevision = agentName
+		return TargetSidebarSaveTeam
+	case sidebar.ClickTeamMember, sidebar.ClickAgent:
 		h.AgentName = agentName
 		return TargetSidebarAgent
 	case sidebar.ClickPlan:

@@ -295,7 +295,11 @@ func (p *chatPage) handleRuntimeEvent(msg tea.Msg) (bool, tea.Cmd) {
 		if history := p.olderHistory; history != nil {
 			history.toolResults[msg.ToolCallID] = msg.Response
 		}
-		return true, p.handleToolCallResponse(msg)
+		cmd := p.handleToolCallResponse(msg)
+		if msg.ToolDefinition.Name == "team_edit" || msg.ToolDefinition.Name == "team_edit_persist" {
+			return true, tea.Batch(cmd, p.teamSaveCmd(""))
+		}
+		return true, cmd
 
 	// ===== Sidebar Info Events (forwarded) =====
 	case *runtime.TokenUsageEvent:
@@ -323,7 +327,7 @@ func (p *chatPage) handleRuntimeEvent(msg tea.Msg) (bool, tea.Cmd) {
 			p.teamAgentNames = names
 			p.messages.InvalidateRenderCaches()
 		}
-		return true, nil
+		return true, p.teamSaveCmd("")
 
 	case *runtime.AgentSwitchingEvent:
 		return true, p.handleAgentSwitching(msg)

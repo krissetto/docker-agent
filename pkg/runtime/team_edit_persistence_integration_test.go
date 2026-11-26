@@ -66,7 +66,7 @@ func (p *teamEditPersistenceProvider) CreateChatCompletionStream(_ context.Conte
 
 func TestTeamEditPersistenceBoundSessionNormalDispatch(t *testing.T) {
 	t.Parallel()
-	for _, action := range []string{"persist", "export", "managed", "managed-conflict", "persist-conflict"} {
+	for _, action := range []string{"persist", "manual-save", "export", "managed", "managed-conflict", "persist-conflict"} {
 		t.Run(action, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "team.yaml")
@@ -86,7 +86,7 @@ agents:
 			source := config.NewFileSource(path)
 			runtimeProvider := &teamEditPersistenceProvider{mockProvider: &mockProvider{id: "test/team-edit-persistence"}, action: action, path: filepath.Join(dir, "exported.yaml")}
 			options := teamdef.EditableSourceOptions{Source: source, Authority: teamdef.EditAuthorityRestricted, ExportRoot: dir}
-			if action == "persist" || action == "persist-conflict" {
+			if action == "persist" || action == "manual-save" || action == "persist-conflict" {
 				options.WritablePath = path
 			}
 			editor, err := teamdef.NewEditor(t.Context(), teamdef.EditableSourceOptions{
@@ -158,12 +158,33 @@ agents:
 			handle, err := owner.Runtime().CreateSession(t.Context(), session.New(session.WithID("team-edit-persist-"+action), session.WithSafetyPolicy(session.SafetyPolicyAutonomous)), SessionBinding{AgentName: "root"})
 			require.NoError(t, err)
 
+			hist := handle.(SessionTeamHistorian)
+			if action == "manual-save" {
+				state, err := hist.TeamHistory(t.Context(), TeamHistoryRequest{Action: "status"})
+				require.NoError(t, err)
+				require.False(t, state.Unsaved)
+			}
 			first, err := handle.Submit(t.Context(), TurnInput{Content: "edit the team"})
 			require.NoError(t, err)
 			require.NoError(t, handle.AwaitTurn(t.Context(), first.TurnID))
 			var n int
 			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM saved_teams`).Scan(&n))
 			require.Zero(t, n)
+			if action == "manual-save" {
+				state, err := hist.TeamHistory(t.Context(), TeamHistoryRequest{Action: "status"})
+				require.NoError(t, err)
+				require.True(t, state.Unsaved)
+				_, err = hist.TeamHistory(t.Context(), TeamHistoryRequest{Action: "save", Expected: "stale"})
+				require.Error(t, err)
+				_, err = hist.TeamHistory(t.Context(), TeamHistoryRequest{Action: "save", Expected: state.Head})
+				require.NoError(t, err)
+				state, err = hist.TeamHistory(t.Context(), TeamHistoryRequest{Action: "status"})
+				require.NoError(t, err)
+				require.False(t, state.Unsaved)
+				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM saved_teams WHERE committed=1`).Scan(&n))
+				require.Equal(t, 1, n)
+				return
+			}
 			if action == "persist-conflict" {
 				require.NoError(t, os.WriteFile(path, []byte("external writer wins\n"), 0o600))
 			}
@@ -235,7 +256,7 @@ agents:
 				handle, err = freshOwner.Runtime().CreateSession(t.Context(), session.New(session.WithID("after-restart")), SessionBinding{AgentName: "root"})
 				require.NoError(t, err)
 			}
-			hist := handle.(SessionTeamHistorian)
+			hist = handle.(SessionTeamHistorian)
 			listed, err := hist.TeamHistory(t.Context(), TeamHistoryRequest{})
 			require.NoError(t, err)
 			require.Len(t, listed.Rows, 1)

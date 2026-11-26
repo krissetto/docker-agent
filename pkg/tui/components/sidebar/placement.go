@@ -105,6 +105,16 @@ func (m *model) targetRows() []placedRow {
 				row.payload = meta.turnID
 				row.queueControls = meta.first
 			}
+		case y == m.teamSaveRow:
+			row.id, row.action, row.payload = "team-save", ClickSaveTeam, m.teamSaveRevision
+		case y == m.teamHeader:
+			row.id = "team-summary"
+			row.controls = []treeControl{{whole: true, team: true}}
+		case m.teamRows[y].name != "":
+			member := m.teamRows[y]
+			row.id = fmt.Sprintf("teammate:%s:%d", member.name, member.part)
+			row.payload = member.name
+			row.action = ClickTeamMember
 		case y == m.agentIdentityRow:
 			row.id = "active-agent"
 		case y >= m.modelStart && y < m.modelEnd:
@@ -640,6 +650,12 @@ func (m *model) placementClick(x, y int) (ClickResult, string) {
 	if row.action == ClickWorkingDir && m.directoryIconHit(col, m.contentWidth(m.cachedNeedsScrollbar)) {
 		return ClickOpenWorkingDir, m.WorkingDirectory()
 	}
+	if row.action == ClickSaveTeam {
+		if row.payload != m.teamSaveRevision {
+			return ClickNone, ""
+		}
+		return m.teamSaveClick(col, m.contentWidth(m.cachedNeedsScrollbar))
+	}
 	if row.action == ClickModel {
 		return m.modelClick(col, modelPlacementRow(row.id), m.contentWidth(m.cachedNeedsScrollbar)), ""
 	}
@@ -1009,6 +1025,8 @@ func (m *model) refreshPlacementHover() {
 		case row.action == ClickModel:
 			// Model rows share the footer's hover path so pointer entry/exit repaints them.
 			row.text = m.modelRowView(width, y-m.modelStart)
+		case row.id == "team-summary":
+			row.text = m.teamSummary(width)
 		case row.id == "todo-summary":
 			row.text = m.todoSummary(width)
 		case row.id == "plan-summary":

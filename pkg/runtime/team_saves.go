@@ -41,19 +41,22 @@ func (r *LocalRuntime) withTeamHistory(ctx context.Context, source string, fn fu
 	})
 }
 
+func (r *LocalRuntime) teamSaveBytes(ctx context.Context, base teamdef.Revision) ([]byte, error) {
+	src, err := r.teamEdit.editor.Source().SourceForLoad(base)
+	if err != nil {
+		return nil, err
+	}
+	if p := r.teamEdit.persistence; p != nil && p.SavedRepresentation != nil {
+		return p.SavedRepresentation(ctx, src)
+	}
+	return src.Read(ctx)
+}
+
 func (r *LocalRuntime) saveTeamRevision(ctx context.Context, source, sessionID, actor string, base teamdef.Revision, restore bool) (teamEditPersistenceReceipt, error) {
 	var receipt teamEditPersistenceReceipt
 	err := r.withTeamHistory(ctx, source, func(store session.TeamSaveStore, before []byte) error {
 		editor := r.teamEdit.editor
-		src, err := editor.Source().SourceForLoad(base)
-		if err != nil {
-			return err
-		}
-		read := src.Read
-		if p := r.teamEdit.persistence; p != nil && p.SavedRepresentation != nil {
-			read = func(ctx context.Context) ([]byte, error) { return p.SavedRepresentation(ctx, src) }
-		}
-		data, err := read(ctx)
+		data, err := r.teamSaveBytes(ctx, base)
 		if err != nil {
 			return err
 		}

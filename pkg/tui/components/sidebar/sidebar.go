@@ -98,6 +98,7 @@ type Model interface {
 	SetScrollbarDecorator(scrollview.ScrollbarDecorator)
 	SetAgentInfo(agentName, model, description string, contextLimit int64, compactionModel string, primaryContextLimit int64) tea.Cmd
 	SetTeamInfo(availableAgents []runtime.AgentDetails)
+	SetTeamSaveRevision(revision string)
 	// SetAgentSwitching records the start (switching=true) or end of a
 	// transfer_task hop between fromAgent and toAgent. Stops carry the
 	// inverse pair of their start (start A→B is closed by stop B→A) and are
@@ -567,6 +568,11 @@ type model struct {
 	hoverAnimation       animation.Subscription
 	workingDirRow        int
 	workingDirBodyRow    int
+	teamHeader           int
+	teamSaveRow          int
+	teamSaveRevision     string
+	teamExpanded         bool
+	teamRows             map[int]teamRosterRow
 	agentIdentityRow     int
 	modelStart           int
 	modelEnd             int
@@ -1259,9 +1265,11 @@ type ClickResult int
 const (
 	ClickNone ClickResult = iota
 	ClickStar
-	ClickTitle               // Click on the title area (use double-click to edit)
-	ClickOpenWorkingDir      // Dedicated folder icon; payload raw full directory
-	ClickWorkingDir          // Click on the working directory line
+	ClickTitle          // Click on the title area (use double-click to edit)
+	ClickOpenWorkingDir // Dedicated folder icon; payload raw full directory
+	ClickWorkingDir     // Click on the working directory line
+	ClickTeamMember
+	ClickSaveTeam
 	ClickAgent               // Click on an agent name in the sidebar
 	ClickUsageContext        // Click on the token/context part of the usage reading (glyph, tokens, context %/compacting, ⚠ capped)
 	ClickUsage               // Click on the cost part of the usage reading, or a budget line
@@ -1373,6 +1381,12 @@ func (m *model) HandleClickType(x, y int) (ClickResult, string) {
 		return ClickWorkingDir, ""
 	}
 
+	if contentY == m.teamSaveRow && m.teamSaveRevision != "" {
+		return m.teamSaveClick(adjustedX, m.contentWidth(m.cachedNeedsScrollbar))
+	}
+	if member := m.teamRows[contentY]; member.name != "" {
+		return ClickTeamMember, member.name
+	}
 	if contentY >= m.modelStart && contentY < m.modelEnd {
 		return m.modelClick(adjustedX, contentY-m.modelStart, m.contentWidth(m.cachedNeedsScrollbar)), ""
 	}
@@ -2413,6 +2427,9 @@ func (m *model) renderFromCache() string {
 
 	m.scrollview.SetSize(regionWidth, m.viewportHeight())
 	lines := slices.Clone(m.cachedLines)
+	for y, member := range m.teamRows {
+		lines[y] = m.hoverText(lines[y], "teammate:"+member.name)
+	}
 	if m.git.loading() && m.mode == ModeVertical && m.gitStart >= 0 {
 		lines[m.gitStart] = m.git.summaryFrame(m.contentWidth(m.cachedNeedsScrollbar), m.spinner.RawFrame(), m.hoverValues)
 	}
@@ -2523,6 +2540,27 @@ func (m *model) renderSections(contentWidth int) []string {
 	}
 	m.modelStart = appendSection(m.modelView(contentWidth))
 	m.modelEnd = len(lines)
+	m.teamHeader, m.teamSaveRow, m.teamRows = -1, -1, nil
+	if !m.sectionVisibility.HideAgents && (len(m.availableAgents) > 1 || m.teamSaveRevision != "") {
+		markBlock()
+		m.teamHeader = appendSection(m.teamSummary(contentWidth))
+		if m.teamExpanded {
+			m.teamRows = make(map[int]teamRosterRow)
+			for _, member := range m.availableAgents {
+				if member.Name == "" || member.Name == m.activeAgentName() {
+					continue
+				}
+				lines = append(lines, "")
+				for part, line := range m.teammateLines(member, contentWidth) {
+					m.teamRows[len(lines)] = teamRosterRow{member.Name, part}
+					lines = append(lines, line)
+				}
+			}
+			if m.teamSaveRevision != "" {
+				m.teamSaveRow = appendSection(m.teamSaveButton(contentWidth))
+			}
+		}
+	}
 	if len(m.queuedMessages) > 0 {
 		markBlock()
 	}
@@ -2895,10 +2933,13 @@ func (m *model) activeModelIdentity() (modelName, provider string) {
 
 func (m *model) activeModelInfo(contentWidth int) string {
 	modelName, provider := m.activeModelIdentity()
+	return agentModelInfo(modelName, provider, m.activeModelDetails().ModelName, contentWidth)
+}
+
+func agentModelInfo(modelName, provider, display string, contentWidth int) string {
 	if modelName == "" {
 		return ""
 	}
-	display := m.activeModelDetails().ModelName
 	if display == "" {
 		display = modelName
 	}

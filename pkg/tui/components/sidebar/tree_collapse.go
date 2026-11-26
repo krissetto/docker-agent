@@ -20,6 +20,7 @@ type treeControl struct {
 	whole bool
 	todos bool
 	plans bool
+	team  bool
 }
 
 func (m *model) canonicalTreeID() subagent.NodeID {
@@ -243,6 +244,9 @@ func (m *model) treeControlAt(x, y int) (treeControl, bool) {
 	}
 	contentY := y + m.scrollview.ScrollOffset()
 	row := contentY - m.treeSectionStart
+	if m.teamHeader >= 0 && contentY == m.teamHeader {
+		return treeControl{whole: true, team: true}, true
+	}
 	if m.hasPlansSection() && contentY == m.planStart {
 		return treeControl{whole: true, plans: true}, true
 	}
@@ -266,11 +270,14 @@ func (m *model) treeControlAt(x, y int) (treeControl, bool) {
 
 func (m *model) toggleTreeControl(control treeControl) tea.Cmd {
 	if control.whole {
-		if control.plans {
+		switch {
+		case control.team:
+			m.teamExpanded = !m.teamExpanded
+		case control.plans:
 			m.plansCollapsed = !m.plansCollapsed
-		} else if control.todos {
+		case control.todos:
 			m.todosCollapsed = !m.todosCollapsed
-		} else {
+		default:
 			m.treeCollapsed = !m.treeCollapsed
 			if !m.treeCollapsed {
 				m.resetAutoBranchExpansion()

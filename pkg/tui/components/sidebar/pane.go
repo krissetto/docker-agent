@@ -44,11 +44,14 @@ func (m *model) updateRegionHover(x, y int) tea.Cmd {
 	}
 	if control, ok := m.treeControlAt(x, y); ok {
 		key = "tree-summary"
-		if control.plans {
+		switch {
+		case control.team:
+			key = "team-summary"
+		case control.plans:
 			key = "plan-summary"
-		} else if control.todos {
+		case control.todos:
 			key = "todo-summary"
-		} else if !control.whole {
+		case !control.whole:
 			key = "node:" + string(control.id)
 		}
 	}
@@ -71,6 +74,10 @@ func (m *model) updateRegionHover(x, y int) tea.Cmd {
 		key = "queue:" + payload + ":edit"
 	case ClickRemoveQueuedMessage:
 		key = "queue:" + payload + ":remove"
+	case ClickSaveTeam:
+		key = "team-save"
+	case ClickTeamMember:
+		key = "teammate:" + payload
 	case ClickAgent:
 		key = "agent:" + payload
 		if m.delegationRoot != nil && payload == m.delegationRoot.Agent {
@@ -191,6 +198,19 @@ func (m *model) addBreathingRows(lines []string, boundaries []int) []string {
 	}
 	m.queueEnd = shiftEnd(m.queueEnd)
 	m.queueStart = shifted[m.queueStart]
+	if m.teamSaveRow >= 0 {
+		m.teamSaveRow = shifted[m.teamSaveRow]
+	}
+	if m.teamHeader >= 0 {
+		m.teamHeader = shifted[m.teamHeader]
+		if len(m.teamRows) != 0 {
+			rows := make(map[int]teamRosterRow, len(m.teamRows))
+			for y, row := range m.teamRows {
+				rows[shifted[y]] = row
+			}
+			m.teamRows = rows
+		}
+	}
 	if m.agentIdentityRow >= 0 {
 		m.agentIdentityRow = shifted[m.agentIdentityRow]
 	}

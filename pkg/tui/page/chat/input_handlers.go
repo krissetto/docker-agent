@@ -216,6 +216,11 @@ func (p *chatPage) handleMouseClick(msg tea.MouseClickMsg) (layout.Model, tea.Cm
 			return p, nil
 		}
 
+	case TargetSidebarSaveTeam:
+		if msg.Button == tea.MouseLeft && hit.TeamRevision != "" {
+			cmd := p.teamSaveCmd(hit.TeamRevision)
+			return p, cmd
+		}
 	case TargetSidebarAgent:
 		if cmd := p.agentClickCmd(hit.AgentName, msg.Button, msg.Mod); cmd != nil {
 			return p, cmd
