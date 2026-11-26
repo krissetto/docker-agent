@@ -140,5 +140,5 @@ func (m *appModel) finishPaneHydration(msg paneHydratedMsg) tea.Cmd {
 	_, focusCmd := m.handleSwitchTab(tx.destination)
 	// The source is loaded now, so its background feed opens here rather than
 	// waiting for an unrelated switch.
-	return tea.Batch(m.routePaneCmd(tx.source, initCmd), focusCmd, m.ensureBackgroundStatusFeeds())
+	return tea.Batch(m.routePaneCmd(tx.source, initCmd), focusCmd)
 }

@@ -200,5 +200,5 @@ func (m *appModel) adoptPaneSource() tea.Cmd {
 	}
 	_, focus := m.handleSwitchTab(destination)
 	// An adopted view is loaded now; its background feed opens here too.
-	return tea.Batch(initCmd, focus, m.ensureBackgroundStatusFeeds())
+	return tea.Batch(initCmd, focus)
 }
