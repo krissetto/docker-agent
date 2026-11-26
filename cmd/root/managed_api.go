@@ -309,6 +309,9 @@ func attachManagedAPI(ctx context.Context, dir string) (managedDescriptor, error
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return managedDescriptor{}, err
 		}
+		if failure := readManagedStartupFailure(dir); failure != "" {
+			return managedDescriptor{}, fmt.Errorf("managed API: last startup attempt failed while %s", failure)
+		}
 		if pauseErr := managedPause(ctx); pauseErr != nil {
 			return managedDescriptor{}, managedAttachTimeoutError(dir, stage, pauseErr, err)
 		}
@@ -316,20 +319,13 @@ func attachManagedAPI(ctx context.Context, dir string) (managedDescriptor, error
 }
 
 func managedAttachTimeoutError(dir, stage string, timeout, last error) error {
-	logPath := filepath.Join(dir, "server.log")
 	switch stage {
 	case "manifest":
-		if errors.Is(last, os.ErrNotExist) {
-			return fmt.Errorf("lifecycle-owned API never initialized managed state: %s is missing; startup may not have run or may have failed before managed logging began. Check the SBX lifecycle startup log at /var/log/sbx-kit-startup.log (server.log is created only after startup configuration loads); no API process was started by this connection: %w (last probe: %v)", filepath.Join(dir, "manifest.json"), timeout, last)
-		}
-		return fmt.Errorf("lifecycle-owned API could not read its managed manifest at %s; inspect the reported error and SBX lifecycle startup log at /var/log/sbx-kit-startup.log (managed API log path: %s). No API process was started by this connection: %w (last probe: %v)", filepath.Join(dir, "manifest.json"), logPath, timeout, last)
+		return fmt.Errorf("managed API did not report a startup result for this workspace (manifest.json is missing); the lifecycle hook may not have started. Lifecycle log: /var/log/sbx-kit-startup.log: %w", timeout)
 	case "descriptor":
-		if errors.Is(last, os.ErrNotExist) {
-			return fmt.Errorf("lifecycle-owned API initialized managed state but did not publish %s; check the SBX lifecycle startup log at /var/log/sbx-kit-startup.log and whether the API process exited before readiness (managed server.log path: %s). No API process was started by this connection: %w (last probe: %v)", filepath.Join(dir, "server.json"), logPath, timeout, last)
-		}
-		return fmt.Errorf("lifecycle-owned API could not read %s; check the reported error and managed API log at %s (SBX lifecycle log: /var/log/sbx-kit-startup.log). No API process was started by this connection: %w (last probe: %v)", filepath.Join(dir, "server.json"), logPath, timeout, last)
+		return fmt.Errorf("managed API initialized but did not publish server.json; last probe: %w. Server log: %s: %w", last, filepath.Join(dir, "server.log"), timeout)
 	default:
-		return fmt.Errorf("lifecycle-owned API is not authenticated and ready; no daemon was started; inspect the SBX lifecycle startup log at /var/log/sbx-kit-startup.log and managed API log at %s before restarting the sandbox: %w (last probe: %v)", logPath, timeout, last)
+		return fmt.Errorf("managed API did not pass its authenticated readiness check; no daemon was started by attach. Server log: %s: %w (last probe: %w)", filepath.Join(dir, "server.log"), timeout, last)
 	}
 }
 

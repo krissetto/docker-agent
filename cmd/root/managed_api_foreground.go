@@ -54,15 +54,37 @@ func (f *apiFlags) prepareForegroundManagedAPI(ctx context.Context, source strin
 		return err
 	}
 	defer lock.Close()
+	// A retry replaces the inode, so an older process cannot overwrite its report.
+	report, err := os.CreateTemp(dir, ".startup-*")
+	if err == nil {
+		if err := os.Rename(report.Name(), filepath.Join(dir, startupReportName)); err == nil {
+			f.startupReport = report
+		} else {
+			_ = report.Close()
+			_ = os.Remove(report.Name())
+		}
+	}
+	f.startupStage = "loading user settings"
 	userCfg, err := userconfig.Load()
 	if err != nil {
 		return err
 	}
 	f.runConfig.GlobalHooks = config.MergeHooks(userCfg.GetSettings().GlobalHooks(), config.LoadHookDropIns())
+	f.startupStage = "loading the team configuration"
+	if filepath.IsAbs(source) {
+		info, err := os.Stat(source)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return errManagedTeamNotRegular
+		}
+	}
 	candidate, err := managedSnapshotFor(ctx, &f.runConfig, f.modelOverrides, userCfg.GetSettings().SnapshotsEnabled(), source, workspace)
 	if err != nil {
 		return err
 	}
+	f.startupStage = "checking the saved workspace configuration"
 	committed, err := managedReadManifest(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err

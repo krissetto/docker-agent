@@ -39,6 +39,8 @@ type apiFlags struct {
 	recordPath            string
 	authToken             string
 	authTokenFile         string
+	startupReport         *os.File
+	startupStage          string
 	managedAPI            bool
 	managedAPIListenHost  string
 	managedAPIListenPort  int
@@ -120,11 +122,20 @@ func (f *apiFlags) runAPICommand(cmd *cobra.Command, args []string) (commandErr 
 	out := cli.NewPrinter(cmd.OutOrStdout())
 	agentsPath := args[0]
 	if f.managedAPI {
+		defer func() {
+			if f.startupReport != nil {
+				defer f.startupReport.Close()
+				if commandErr != nil && ctx.Err() == nil {
+					_, _ = f.startupReport.WriteString(managedStartupReason(f.startupStage, commandErr))
+				}
+			}
+		}()
 		if err := f.prepareForegroundManagedAPI(ctx, agentsPath); err != nil {
 			return err
 		}
 	}
 	timingLogger := slog.Default()
+	f.startupStage = "preparing private API state"
 	releaseOwner, err := f.prepareManagedDaemon()
 	if err != nil {
 		return err
@@ -197,6 +208,7 @@ func (f *apiFlags) runAPICommand(cmd *cobra.Command, args []string) (commandErr 
 		}
 	}
 
+	f.startupStage = "binding the API listener"
 	ln, lnCleanup, err := newListener(ctx, f.listenAddr)
 	if err != nil {
 		if f.manifest != nil {
@@ -219,6 +231,7 @@ func (f *apiFlags) runAPICommand(cmd *cobra.Command, args []string) (commandErr 
 		return err
 	}
 
+	f.startupStage = "opening the session database"
 	sessionStore, err := sqlitestore.New(ctx, sessionDB)
 	if err != nil {
 		return fmt.Errorf("creating session store: %w", err)
@@ -291,6 +304,7 @@ func (f *apiFlags) runAPICommand(cmd *cobra.Command, args []string) (commandErr 
 	}
 	sm := server.NewSessionManager(ctx, agentSources, sessionStore, time.Duration(f.pullIntervalMins)*time.Minute, &f.runConfig, serverOpts...)
 	if f.managedAPI && f.manifest != nil {
+		f.startupStage = "loading the saved team"
 		if err := f.initializeManagedStartupSource(ctx, sm); err != nil {
 			return err
 		}
@@ -303,6 +317,7 @@ func (f *apiFlags) runAPICommand(cmd *cobra.Command, args []string) (commandErr 
 		registerSource = f.managedSourceRegistrar(f.managedState, f.manifest.Startup().Workspace, sm)
 	}
 	s := server.NewWithManager(sm, f.authToken, server.WithCORSOrigin(f.corsOrigin), server.WithMaxRequestBytes(f.maxRequestSize), server.WithServerInfo(identity), server.WithSourceRegistrar(registerSource), server.WithSessionTimingLogger(timingLogger))
+	f.startupStage = "starting the API server"
 	return f.serveManaged(ctx, s, ln, identity)
 }
 

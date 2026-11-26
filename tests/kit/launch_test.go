@@ -92,12 +92,6 @@ func TestStartupTeamSelection(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err)
 	assert.Contains(t, string(out), filepath.Join(workspace, "hackerspace.yaml"))
-	cmd = exec.CommandContext(t.Context(), "/bin/sh", filepath.Join(home, "start.sh"), "missing.yaml", home+"/private", "", "off")
-	cmd.Dir = workspace
-	cmd.Env = append(os.Environ(), "WORKSPACE_DIR=")
-	out, err = cmd.CombinedOutput()
-	require.Error(t, err)
-	assert.Contains(t, string(out), "team file is not a readable regular file")
 }
 
 func TestLauncherManagedEnvironment(t *testing.T) {

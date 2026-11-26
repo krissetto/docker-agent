@@ -144,7 +144,7 @@ func TestManagedAttachMissingHookNeverStarts(t *testing.T) {
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.ErrorContains(t, err, "manifest.json is missing")
 	require.ErrorContains(t, err, "/var/log/sbx-kit-startup.log")
-	require.ErrorContains(t, err, "server.log is created only after startup configuration loads")
+	require.ErrorContains(t, err, "did not report a startup result")
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	assert.Empty(t, entries, "attach creates no token, locks, manifest or database")
@@ -157,7 +157,7 @@ func TestManagedAttachMissingHookNeverStarts(t *testing.T) {
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.ErrorContains(t, err, "did not publish")
 	require.ErrorContains(t, err, "server.json")
-	require.ErrorContains(t, err, "/var/log/sbx-kit-startup.log")
+	require.ErrorContains(t, err, filepath.Join(dir, "server.log"))
 	entries, err = os.ReadDir(dir)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
@@ -257,4 +257,36 @@ func TestManagedHostSessions(t *testing.T) {
 	require.Equal(t, []string{next.sessionDB}, files)
 	require.NoFileExists(t, filepath.Join(private, "session.db"))
 	require.NoFileExists(t, filepath.Join(second, "session.db"))
+}
+
+func TestManagedAttachReportsStartupFailure(t *testing.T) {
+	workspace := isolateSessionsList(t)
+	base := filepath.Join(t.TempDir(), "state")
+	dir, err := managedStateDir(base, workspace)
+	require.NoError(t, err)
+	shared := filepath.Join(t.TempDir(), "sessions")
+	require.NoError(t, os.Mkdir(shared, 0o755))
+	require.NoError(t, os.Chmod(shared, 0o755))
+	team := filepath.Join(workspace, "team.yaml")
+	for _, tc := range []struct{ input, want string }{
+		{"", "file not found"},
+		{"agents: [\n  private-fixture-value: [", "line "},
+		{"agents: {}\n", "at least one agent"},
+		{"agents: {root: {model: openai/offline-test}}\n", "shared session directory: directory must be owned by the API user and have mode 0700"},
+	} {
+		if tc.input != "" {
+			require.NoError(t, os.WriteFile(team, []byte(tc.input), 0o600))
+		}
+		cmd := newAPICmd()
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs([]string{"--managed-api", "--managed-api-state-dir", base, "--managed-session-dir", shared, "--working-dir", workspace, team})
+		require.Error(t, cmd.ExecuteContext(t.Context()))
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		_, err := attachManagedAPI(ctx, dir)
+		cancel()
+		require.ErrorContains(t, err, tc.want)
+		require.NotErrorIs(t, err, context.DeadlineExceeded)
+		assert.NotContains(t, err.Error(), "private-fixture-value")
+	}
 }

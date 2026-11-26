@@ -18,10 +18,6 @@ case "$team" in
     /*) ;;
     *) team="$PWD/$team" ;;
 esac
-if [ ! -f "$team" ] || [ ! -r "$team" ]; then
-    printf 'start.sh: team file is not a readable regular file: %s\n' "$team" >&2
-    exit 2
-fi
 export DOCKER_AGENT_AUTO_UPDATE=0 DOCKER_AGENT_NO_TOUR=1
 export DOCKER_AGENT_HIDE_TELEMETRY_BANNER=1 TELEMETRY_ENABLED=false
 # Enable SSH commit signing if the host forwards an ssh-agent key (no-op otherwise).
