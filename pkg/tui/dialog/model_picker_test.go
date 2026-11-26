@@ -1,10 +1,13 @@
 package dialog
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -653,6 +656,33 @@ func TestModelPickerDetailsPanel(t *testing.T) {
 	assert.Contains(t, view, "Modalities")
 	assert.Contains(t, view, "text, image")
 	assert.Contains(t, view, "→")
+}
+
+func TestModelPickerPinsDetailsBelowScrollingList(t *testing.T) {
+	var models []runtime.ModelChoice
+	for i := range 40 {
+		name := fmt.Sprintf("model-%02d", i)
+		models = append(models, runtime.ModelChoice{Name: name, Ref: name, Provider: "test", Model: name})
+	}
+	d := NewModelPickerDialog(models).(*modelPickerDialog)
+	d.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	detailsRow := func() int {
+		rows := strings.Split(ansi.Strip(d.View()), "\n")
+		row := slices.IndexFunc(rows, func(s string) bool { return strings.Contains(s, "Reference") })
+		require.NotEqual(t, -1, row)
+		require.Contains(t, rows[row], "test/"+d.filtered[d.selected].Name)
+		top, _ := d.Position()
+		require.GreaterOrEqual(t, top+row, d.bodyY+d.bodyHeight)
+		return row
+	}
+	initial := detailsRow()
+	for range 30 {
+		d.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	}
+	require.Positive(t, d.scrollview.ScrollOffset())
+	require.Equal(t, initial, detailsRow())
+	d.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	require.Equal(t, initial, detailsRow())
 }
 
 func TestModelPickerDetailsPanelMissingInfo(t *testing.T) {

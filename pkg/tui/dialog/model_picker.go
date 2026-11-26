@@ -384,12 +384,17 @@ func (d *modelPickerDialog) renderBody(prepare bool) string {
 	if len(lines) == 0 {
 		lines = []string{"No models found"}
 	}
-	lines = append(lines, "")
-	lines = append(lines, strings.Split(d.renderDetails(inner), "\n")...)
 	actions := actionsForKeys("enter", "Use model")
 	actions[0].Disabled = d.selected < 0 || d.selected >= len(d.filtered)
 	actions = append(actions, actionsForKeys(d.refresh.Help().Key, "Refresh")...)
 	footer := d.RenderPickerFooter(d.regionWidth(inner), actions...)
+	available := d.bodyAvailableHeight(styles.DialogStyle)
+	// Keep a selectable list row and the action buttons even on short terminals.
+	count := min(pickerDetailsLines, available-strings.Count(footer, "\n")-2)
+	if count > 0 {
+		details := strings.Split(d.renderDetails(inner), "\n")
+		footer = strings.Join(details[:count], "\n") + "\n" + footer
+	}
 	return d.renderPicker(prepare, width, header, lines, footer)
 }
 

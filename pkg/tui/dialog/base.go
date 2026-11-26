@@ -890,11 +890,18 @@ func (b *BaseDialog) bodyFrame(style lipgloss.Style, dialogWidth int) (lipgloss.
 	if width < 10 {
 		style = style.PaddingLeft(0).PaddingRight(0)
 	}
+	return style, width, max(1, width-style.GetHorizontalFrameSize()), b.bodyAvailableHeight(style)
+}
+
+func (b *BaseDialog) bodyAvailableHeight(style lipgloss.Style) int {
 	height := b.height
 	if b.bodyMaxHeight > 0 {
 		height = min(height, b.bodyMaxHeight)
 	}
-	return style, width, max(1, width-style.GetHorizontalFrameSize()), max(1, height-style.GetVerticalFrameSize())
+	if b.height < 8 {
+		style = style.PaddingTop(0).PaddingBottom(0)
+	}
+	return max(1, height-style.GetVerticalFrameSize())
 }
 
 // bodyChrome owns structural spacing; callers supply title/header content and
