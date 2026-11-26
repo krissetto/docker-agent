@@ -80,6 +80,7 @@ COPY --chown=agent:agent --chmod=0600 kit/user-config.yaml /opt/async-agent/defa
 COPY --chown=agent:agent --chmod=0600 kit/context-hooks.yaml /opt/async-agent/default-context-hooks.yaml
 COPY --chown=agent:agent --chmod=0600 kit/user-config.yaml /home/agent/.config/cagent/config.yaml
 COPY --chown=agent:agent --chmod=0600 kit/context-hooks.yaml /home/agent/.config/cagent/hooks.d/async-agent-context.yaml
+ENV GOFLAGS=-trimpath
 ENV DOCKER_AGENT_AUTO_UPDATE=0 \
     DOCKER_AGENT_NO_TOUR=1 \
     DOCKER_AGENT_HIDE_TELEMETRY_BANNER=1 \
