@@ -28,6 +28,7 @@ const (
 	acpCloseTermGrace   = 2 * time.Second
 	acpCloseSessTimeout = 2 * time.Second
 	acpCancelTimeout    = 2 * time.Second
+	acpHandshakeTimeout = 30 * time.Second
 )
 
 // acpTransport abstracts the stdio stream and lifecycle of an ACP agent peer
@@ -78,6 +79,11 @@ func (p *acpProvider) Resume(_ context.Context, _, _ string, _ func(harness.Even
 }
 
 func (p *acpProvider) Open(ctx context.Context, req harness.OpenRequest) (harness.Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, acpHandshakeTimeout)
+	defer cancel()
 	cwd, err := validateWorkingDir(req.WorkingDir)
 	if err != nil {
 		return nil, err
@@ -378,6 +384,7 @@ type acpTurn struct {
 }
 
 type trackedToolCall struct {
+	kind string
 	name string
 	args string
 }
@@ -447,6 +454,7 @@ func (t *acpTurn) handleSessionUpdate(u acp.SessionUpdate) {
 		tc := u.ToolCall
 		args := marshalRawJSON(tc.RawInput)
 		tracked := &trackedToolCall{
+			kind: string(tc.Kind),
 			name: tc.Title,
 			args: args,
 		}
@@ -483,6 +491,9 @@ func (t *acpTurn) handleSessionUpdate(u acp.SessionUpdate) {
 			t.toolCalls[upd.ToolCallId] = tracked
 		}
 
+		if upd.Kind != nil {
+			tracked.kind = string(*upd.Kind)
+		}
 		callUpdated := false
 		if upd.Title != nil && *upd.Title != "" && *upd.Title != tracked.name {
 			tracked.name = *upd.Title
@@ -622,9 +633,16 @@ func (c *acpClient) RequestPermission(ctx context.Context, params acp.RequestPer
 		}
 	}()
 
-	req := harness.PermissionRequest{
-		ToolID:    string(params.ToolCall.ToolCallId),
-		Arguments: marshalRawJSON(params.ToolCall.RawInput),
+	// Permission requests may carry only a toolCallId and a patch to its last
+	// reported state. Never substitute another call's details.
+	turn.eventMu.Lock()
+	req := harness.PermissionRequest{ToolID: string(params.ToolCall.ToolCallId)}
+	if known := turn.toolCalls[params.ToolCall.ToolCallId]; known != nil {
+		req.Title, req.Kind, req.Arguments = known.name, known.kind, known.args
+	}
+	turn.eventMu.Unlock()
+	if params.ToolCall.RawInput != nil {
+		req.Arguments = marshalRawJSON(params.ToolCall.RawInput)
 	}
 	if params.ToolCall.Title != nil {
 		req.Title = *params.ToolCall.Title
@@ -661,10 +679,19 @@ func mapPermissionDecision(decision harness.PermissionDecision, options []acp.Pe
 		return acp.NewRequestPermissionOutcomeCancelled()
 	}
 
+	seen := make(map[acp.PermissionOptionId]bool, len(options))
+	var id acp.PermissionOptionId
 	for _, opt := range options {
-		if opt.Kind == wantKind {
-			return acp.NewRequestPermissionOutcomeSelected(opt.OptionId)
+		if opt.OptionId == "" || seen[opt.OptionId] {
+			return acp.NewRequestPermissionOutcomeCancelled()
 		}
+		seen[opt.OptionId] = true
+		if id == "" && opt.Kind == wantKind {
+			id = opt.OptionId
+		}
+	}
+	if id != "" {
+		return acp.NewRequestPermissionOutcomeSelected(id)
 	}
 	return acp.NewRequestPermissionOutcomeCancelled()
 }
