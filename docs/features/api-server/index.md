@@ -480,7 +480,7 @@ docker agent serve api <agent-file>|<agents-dir> [flags]
 | ------------------ | ---------------- | ------------------------------------------------ |
 | `-l, --listen`     | `127.0.0.1:8080` | Address to listen on                             |
 | `--auth-token`     | (none)           | Bearer token required for all API requests. Leave empty to disable authentication (safe when listening on loopback interfaces only). Recommended when `--listen` binds to a network-reachable interface. |
-| `--max-request-size <bytes>` | `1048576` (1 MiB) | Maximum request body size in bytes. Requests whose body exceeds this limit are rejected with HTTP 413 (Request Entity Too Large) — see [Troubleshooting: HTTP 413](../../community/troubleshooting/index.md#http-413-request-body-too-large) if you hit this. |
+| `--max-request-size <bytes>` | `1048576` (32 MiB) | Maximum request body size in bytes. Requests whose body exceeds this limit are rejected with HTTP 413 (Request Entity Too Large) — see [Troubleshooting: HTTP 413](../../community/troubleshooting/index.md#http-413-request-body-too-large) if you hit this. |
 | `--session-workingdir-root` | (none — unrestricted) | Confine the `working_dir` accepted by `POST /api/v2/sessions` to this directory: after resolving symlinks, the requested directory must be the root or one of its descendants. By default any clean host directory is accepted — the intended behaviour for local single-user daemons that open arbitrary workspaces — but raw values containing `..` are always rejected. Set a root whenever the API serves callers that must not reach arbitrary host paths (multi-user or network-exposed deployments). |
 | `-s, --session-db` | `session.db`     | Path to the SQLite session database              |
 | `--pull-interval`  | `0` (disabled)   | Auto-pull OCI reference every N minutes          |
@@ -549,7 +549,7 @@ an SSE client cancels only its observation, not the accepted turn.
 > Each run started with `--listen` writes a discovery record to `<data-dir>/runs/<pid>.json` containing its address and initial session ID. Tabs opened later are separate sessions on the same control plane; use `GET /api/v2/sessions?active=true` to enumerate them without loading session history.
 
 > [!WARNING]
-> **The attached control plane has a fixed 1 MiB request-body cap and no built-in authentication**
+> **The attached control plane has a fixed 32 MiB request-body cap and no built-in authentication**
 >
 > Unlike `docker agent serve api`, `--listen` exposes neither `--max-request-size` nor `--auth-token`. Keep it on loopback, a unix socket, or behind an authenticating reverse proxy. Use a standalone API server when you need a configurable cap or built-in bearer authentication.
 

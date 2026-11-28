@@ -62,7 +62,7 @@ func newServer(ctx context.Context, sessionStore session.Store, runConfig *confi
 	return NewWithManager(NewSessionManager(ctx, agentSources, sessionStore, refreshInterval, runConfig, opts...), authToken, WithMaxRequestBytes(maxRequestBytes), WithCORSOrigin(corsOrigin)), nil
 }
 
-const defaultMaxRequestBytes int64 = 1 << 20 // 1 MiB
+const defaultMaxRequestBytes int64 = 32 << 20 // 32 MiB
 
 // Option configures a [Server] at construction time.
 type Option func(*serverOptions)
@@ -89,7 +89,7 @@ func WithSessionTimingLogger(logger *slog.Logger) Option {
 
 // WithMaxRequestBytes sets the maximum request body size in bytes. Requests
 // whose body exceeds the limit are rejected with HTTP 413. Zero or negative
-// values fall back to the default (1 MiB).
+// values fall back to the default (32 MiB).
 func WithMaxRequestBytes(n int64) Option {
 	return func(o *serverOptions) { o.maxRequestBytes = n }
 }
