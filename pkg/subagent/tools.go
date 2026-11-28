@@ -25,9 +25,9 @@ const (
 
 // AllowedSubagent is a subagent a node may spawn, as seen by the model.
 type AllowedSubagent struct {
-	Agent       string
-	Name        string
-	Description string
+	Agent       string `json:"agent"`
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 // DisplayName returns the model-facing name (alias or agent name).

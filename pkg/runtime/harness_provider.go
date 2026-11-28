@@ -56,7 +56,7 @@ func harnessLabel(cfg *latest.HarnessConfig) string {
 	}
 	model := strings.TrimSpace(cfg.Model)
 	if model == "" {
-		return cfg.Type
+		return cfg.Identity()
 	}
-	return cfg.Type + "/" + model
+	return cfg.Identity() + "/" + model
 }

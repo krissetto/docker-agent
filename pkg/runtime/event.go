@@ -1200,10 +1200,12 @@ type ThinkingDetails struct {
 
 // AgentDetails contains information about an agent for display in the sidebar
 type AgentDetails struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Provider    string `json:"provider"`
-	Model       string `json:"model"`
+	Harness         string                     `json:"harness,omitempty"`
+	SubagentTargets []subagent.AllowedSubagent `json:"subagent_targets,omitempty"`
+	Name            string                     `json:"name"`
+	Description     string                     `json:"description"`
+	Provider        string                     `json:"provider"`
+	Model           string                     `json:"model"`
 	// ModelID is canonical provider model identity; ModelName is its display label.
 	ModelID   string `json:"model_id,omitempty"`
 	ModelName string `json:"model_name,omitempty"`

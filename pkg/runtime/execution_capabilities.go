@@ -11,6 +11,7 @@ const (
 
 	ToolApprovalDockerAgentPolicy = "docker-agent-policy"
 	ToolApprovalExternal          = "external"
+	ToolApprovalACP               = "acp-request"
 )
 
 // ExecutionCapabilities describes an agent's execution integration, not enabled settings.
@@ -43,10 +44,14 @@ func executionCapabilities(a *agent.Agent) *ExecutionCapabilities {
 		return nil
 	}
 	if a.HasHarness() {
+		approval := ToolApprovalExternal
+		if a.Harness().IsACP() {
+			approval = ToolApprovalACP
+		}
 		return &ExecutionCapabilities{
 			Mode:          ExecutionModeHarness,
 			ToolExecution: ToolExecutionHarnessReported,
-			ToolApproval:  ToolApprovalExternal,
+			ToolApproval:  approval,
 		}
 	}
 	return &ExecutionCapabilities{

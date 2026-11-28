@@ -137,7 +137,9 @@ func (d *agentDetailsDialog) executionLines(contentWidth int) []string {
 		}
 		lines = append(lines, detailField(feature.label, value))
 	}
-	if capabilities.Mode == runtime.ExecutionModeHarness {
+	if capabilities.ToolApproval == runtime.ToolApprovalACP {
+		lines = append(lines, toolcommon.WrapLinesWords("Docker Agent approves requests from the ACP adapter, not unreported tool actions.", contentWidth)...)
+	} else if capabilities.Mode == runtime.ExecutionModeHarness {
 		lines = append(lines, toolcommon.WrapLinesWords("External tool events report actions; docker-agent does not approve them.", contentWidth)...)
 	}
 	return append(lines, "")

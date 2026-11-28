@@ -1699,6 +1699,10 @@ func (r *LocalRuntime) agentDetailsFromTeamForTeam(ctx context.Context, teamView
 		// Get the agent to access fallbacks and the effective thinking level.
 		if a, err := teamView.Agent(info.Name); err == nil && a != nil {
 			capabilities = executionCapabilities(a)
+			display.Harness = a.HarnessType()
+			if a.HasAsyncSubagents() {
+				display.SubagentTargets = r.allowedFromAgentForTeam(teamView, a)
+			}
 			models := a.EffectiveModels(ctx)
 			var effective provider.Provider
 			usingFallback := false
@@ -1763,6 +1767,8 @@ func (r *LocalRuntime) agentDetailsFromTeamForTeam(ctx context.Context, teamView
 		}
 
 		details[i] = AgentDetails{
+			Harness:               display.Harness,
+			SubagentTargets:       display.SubagentTargets,
 			Name:                  info.Name,
 			Description:           info.Description,
 			Provider:              providerName,

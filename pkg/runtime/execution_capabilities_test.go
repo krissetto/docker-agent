@@ -34,6 +34,8 @@ func TestExecutionCapabilitiesProfiles(t *testing.T) {
 	assert.Nil(t, (&LocalRuntime{}).AgentExecutionCapabilities("native"))
 	assert.Equal(t, nativeExecutionProfile(), executionCapabilities(agent.New("native", "")))
 	assert.Equal(t, harnessExecutionProfile(), executionCapabilities(agent.New("harness", "", agent.WithHarness(&latest.HarnessConfig{Type: "codex"}))))
+	acpProfile := executionCapabilities(agent.New("coder", "", agent.WithHarness(&latest.HarnessConfig{Type: "acp", Preset: "codex"})))
+	assert.Equal(t, &ExecutionCapabilities{Mode: "harness", ToolExecution: "harness-reported", ToolApproval: "acp-request"}, acpProfile)
 	profile := executionCapabilities(agent.New("native", ""))
 	profile.ToolApproval = "changed"
 	assert.Equal(t, nativeExecutionProfile(), executionCapabilities(agent.New("native", "")), "profiles must not share mutable values")
