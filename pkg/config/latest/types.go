@@ -617,11 +617,15 @@ func (d Duration) MarshalJSON() ([]byte, error) {
 }
 
 // HarnessConfig configures an agent that delegates execution to an external
-// coding-agent CLI through github.com/rumpl/harness instead of using a
+// coding-agent CLI or ACP subprocess instead of using a
 // docker-agent model provider.
 type HarnessConfig struct {
-	// Type identifies the external harness provider: claude-code, codex, pi, or opencode.
+	// Type selects a legacy CLI driver or an ACP stdio client (acp).
 	Type string `json:"type,omitempty"`
+	// An ACP preset uses a preinstalled adapter; a custom command never uses a shell.
+	Preset  string   `json:"preset,omitempty"`
+	Command string   `json:"command,omitempty"`
+	Args    []string `json:"args,omitempty"`
 	// Model is passed to harnesses that accept a model flag. When omitted,
 	// docker-agent lets the external CLI use its own default model.
 	Model string `json:"model,omitempty"`
@@ -632,6 +636,21 @@ type HarnessConfig struct {
 	// Thinking enables opencode's --thinking flag.
 	Thinking bool `json:"thinking,omitempty"`
 }
+
+func (h *HarnessConfig) IsACP() bool { return h != nil && h.Type == "acp" }
+
+// Identity is display-safe: custom commands and their arguments may contain private data.
+func (h *HarnessConfig) Identity() string {
+	if h == nil {
+		return ""
+	}
+	if h.IsACP() {
+		return "acp/" + cmp.Or(h.Preset, "custom")
+	}
+	return h.Type
+}
+
+func ACPPresetNames() []string { return []string{"codex", "claude-code", "opencode", "gemini"} }
 
 // InstructionFiles holds one or more instruction file paths. It accepts both
 // a single string (`instruction_file: prompt.md`) and a list of strings

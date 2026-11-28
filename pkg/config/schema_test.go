@@ -545,3 +545,24 @@ agents:
 		})
 	}
 }
+
+func TestSchemaACPHarness(t *testing.T) {
+	t.Parallel()
+	schemaBytes, err := os.ReadFile(schemaFile)
+	require.NoError(t, err)
+	schema, err := gojsonschema.NewSchema(gojsonschema.NewBytesLoader(schemaBytes))
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		fields string
+		ok     bool
+	}{
+		{`{"type":"acp","preset":"codex"}`, true}, {`{"type":"acp","command":"helper","args":["two words"]}`, true},
+		{`{"type":"claude-code","effort":"high"}`, true}, {`{"type":"acp"}`, false}, {`{"type":"acp","preset":"codex","command":"helper"}`, false},
+		{`{"type":"acp","preset":"codex","args":["foo"]}`, false}, {`{"type":"codex","command":"helper"}`, false}, {`{"type":"acp","preset":"opencode","model":"ignored"}`, false},
+	} {
+		doc := `{"agents":{"root":{"harness":` + tc.fields + `}}}`
+		res, err := schema.Validate(gojsonschema.NewStringLoader(doc))
+		require.NoError(t, err)
+		require.Equal(t, tc.ok, res.Valid(), "%s: %v", tc.fields, res.Errors())
+	}
+}

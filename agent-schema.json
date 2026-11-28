@@ -1141,7 +1141,7 @@
     },
     "HarnessConfig": {
       "type": "object",
-      "description": "Configuration for running an agent through an external coding-agent CLI via github.com/rumpl/harness",
+      "description": "External coding harness: legacy CLI or ACP over subprocess stdio.",
       "properties": {
         "type": {
           "type": "string",
@@ -1150,7 +1150,8 @@
             "claude-code",
             "codex",
             "pi",
-            "opencode"
+            "opencode",
+            "acp"
           ],
           "examples": [
             "claude-code",
@@ -1179,12 +1180,111 @@
         "thinking": {
           "type": "boolean",
           "description": "Enable opencode thinking output"
+        },
+        "preset": {
+          "type": "string",
+          "enum": [
+            "codex",
+            "claude-code",
+            "opencode",
+            "gemini"
+          ],
+          "description": "Preinstalled ACP adapter to launch (mutually exclusive with command)."
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Custom ACP executable name or absolute path. Not evaluated by a shell."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Literal arguments for a custom ACP executable."
         }
       },
       "required": [
         "type"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "type": {
+            "const": "acp"
+          }
+        }
+      },
+      "then": {
+        "oneOf": [
+          {
+            "required": [
+              "preset"
+            ],
+            "not": {
+              "required": [
+                "args"
+              ]
+            }
+          },
+          {
+            "required": [
+              "command"
+            ]
+          }
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "model"
+              ]
+            },
+            {
+              "required": [
+                "effort"
+              ]
+            },
+            {
+              "required": [
+                "agent"
+              ]
+            },
+            {
+              "required": [
+                "thinking"
+              ]
+            },
+            {
+              "required": [
+                "preset",
+                "command"
+              ]
+            }
+          ]
+        }
+      },
+      "else": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "preset"
+              ]
+            },
+            {
+              "required": [
+                "command"
+              ]
+            },
+            {
+              "required": [
+                "args"
+              ]
+            }
+          ]
+        }
+      }
     },
     "FallbackConfig": {
       "type": "object",

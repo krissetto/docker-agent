@@ -280,6 +280,7 @@ func WithHarness(harness *latest.HarnessConfig) Opt {
 			return
 		}
 		cfg := *harness
+		cfg.Args = slices.Clone(harness.Args)
 		a.harness = &cfg
 	}
 }

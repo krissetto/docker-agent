@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -329,12 +331,21 @@ func (a *AgentConfig) validateHarness() error {
 	}
 
 	h := a.Harness
+	if h.IsACP() {
+		if a.Model != "" {
+			return errors.New("ACP harnesses use the adapter's model and settings; model, effort, agent and thinking are unsupported")
+		}
+		return h.ValidateACP()
+	}
+	if h.Command != "" || h.Preset != "" || h.Args != nil {
+		return errors.New("harness.preset, command and args require harness.type 'acp'")
+	}
 	switch h.Type {
 	case "claude-code", "codex", "pi", "opencode":
 	case "":
 		return errors.New("harness.type is required")
 	default:
-		return fmt.Errorf("unsupported harness.type %q (must be one of: claude-code, codex, pi, opencode)", h.Type)
+		return fmt.Errorf("unsupported harness.type %q (must be one of: claude-code, codex, pi, opencode, acp)", h.Type)
 	}
 
 	if h.Effort != "" {
@@ -354,6 +365,37 @@ func (a *AgentConfig) validateHarness() error {
 		return errors.New("harness.thinking can only be used with harness.type 'opencode'")
 	}
 
+	return nil
+}
+
+// ValidateACP also covers code-built agents, which need not go through the YAML loader.
+func (h *HarnessConfig) ValidateACP() error {
+	if !h.IsACP() {
+		return errors.New("expected harness.type 'acp'")
+	}
+	if (h.Command == "") == (h.Preset == "") {
+		return errors.New("ACP requires exactly one of harness.command or harness.preset")
+	}
+	if h.Preset != "" {
+		if !slices.Contains(ACPPresetNames(), h.Preset) {
+			return fmt.Errorf("unknown ACP preset %q", h.Preset)
+		}
+		if h.Args != nil {
+			return errors.New("harness.args requires a custom harness.command")
+		}
+	} else {
+		if strings.TrimSpace(h.Command) == "" || strings.ContainsRune(h.Command, 0) || (filepath.Base(h.Command) != h.Command && !filepath.IsAbs(h.Command)) {
+			return errors.New("harness.command must be an executable name or absolute path")
+		}
+		for _, arg := range h.Args {
+			if strings.ContainsRune(arg, 0) {
+				return errors.New("harness.args cannot contain NUL")
+			}
+		}
+	}
+	if h.Model != "" || h.Effort != "" || h.Agent != "" || h.Thinking {
+		return errors.New("ACP model, effort, agent and thinking settings are unsupported")
+	}
 	return nil
 }
 

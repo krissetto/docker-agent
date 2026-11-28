@@ -31,10 +31,14 @@ var defaultAgent []byte
 //go:embed builtin-agents/coder.yaml
 var coderAgent []byte
 
+//go:embed builtin-agents/acp-harnesses.yaml
+var acpHarnessAgents []byte
+
 // builtinAgents maps built-in agent names to their embedded YAML configurations.
 var builtinAgents = map[string][]byte{
-	"default": defaultAgent,
-	"coder":   coderAgent,
+	"default":       defaultAgent,
+	"coder":         coderAgent,
+	"acp-harnesses": acpHarnessAgents,
 }
 
 // BuiltinAgentNames returns the names of all built-in agents.

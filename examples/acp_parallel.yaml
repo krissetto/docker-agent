@@ -1,0 +1,14 @@
+agents:
+  root:
+    model: anthropic/claude-sonnet-4-6
+    description: Coordinate two external coding assistants
+    instruction: Delegate independent tasks with spawn_subagent. Give each worker a separate area to edit.
+    subagents: [coder, tester]
+  coder:
+    description: Implement the requested change with Codex
+    instruction: Implement only the assigned change.
+    harness: {type: acp, preset: codex}
+  tester:
+    description: Write focused tests with Claude Code
+    instruction: Write tests for the assigned behavior.
+    harness: {type: acp, preset: claude-code}

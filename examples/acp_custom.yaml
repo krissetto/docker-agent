@@ -1,0 +1,8 @@
+agents:
+  root:
+    description: A preinstalled ACP-compatible coding assistant
+    instruction: Assist with coding tasks in this workspace.
+    harness:
+      type: acp
+      command: my-coding-agent
+      args: [serve, --stdio]

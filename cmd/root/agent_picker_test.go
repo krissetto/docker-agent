@@ -61,7 +61,7 @@ func TestParseAgentPickerRefsDefaults(t *testing.T) {
 
 	// Without ~/.agents, only the built-in agents are offered.
 	for _, raw := range []string{"", "   ", ",,,"} {
-		assert.Equal(t, []string{"default", "coder"}, parseAgentPickerRefs(raw))
+		assert.Equal(t, []string{"default", "coder", "acp-harnesses"}, parseAgentPickerRefs(raw))
 	}
 
 	// Config files in ~/.agents are appended to the built-ins; directories
@@ -75,6 +75,7 @@ func TestParseAgentPickerRefsDefaults(t *testing.T) {
 	want := []string{
 		"default",
 		"coder",
+		"acp-harnesses",
 		filepath.Join(agentsDir, "assistant.yaml"),
 		filepath.Join(agentsDir, "gopher.yml"),
 	}

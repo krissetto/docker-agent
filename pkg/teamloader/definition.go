@@ -33,7 +33,7 @@ func authoredDefinitionSnapshot(cfg *latest.Config, sourceIdentity string, exter
 			Handoffs: safeReferences(a.Handoffs), ForceHandoff: safeReference(a.ForceHandoff),
 		}
 		if a.Harness != nil {
-			definition.Harness = a.Harness.Type
+			definition.Harness = a.Harness.Identity()
 		}
 		for _, toolset := range a.Toolsets {
 			definition.Toolsets = append(definition.Toolsets, teamdef.ToolsetDefinition{Type: toolset.Type, Name: toolset.Name, Tools: append([]string(nil), toolset.Tools...), Instruction: toolset.Instruction, ReadOnly: toolset.ReadOnly})

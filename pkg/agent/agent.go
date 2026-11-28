@@ -490,7 +490,7 @@ func (a *Agent) HarnessType() string {
 	if a.harness == nil {
 		return ""
 	}
-	return a.harness.Type
+	return a.harness.Identity()
 }
 
 // Hooks returns an independent copy of the hooks configuration for this agent.

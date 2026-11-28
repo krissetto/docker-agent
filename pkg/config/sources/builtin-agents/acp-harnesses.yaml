@@ -1,0 +1,24 @@
+metadata:
+  tags: [coding, acp]
+
+agents:
+  codex:
+    description: Codex via its installed ACP adapter
+    instruction: Assist with coding tasks in this workspace.
+    harness: {type: acp, preset: codex}
+    subagents: [codex, claude-code, opencode, gemini]
+  claude-code:
+    description: Claude Code via its installed ACP adapter
+    instruction: Assist with coding tasks in this workspace.
+    harness: {type: acp, preset: claude-code}
+    subagents: [codex, claude-code, opencode, gemini]
+  opencode:
+    description: OpenCode via ACP
+    instruction: Assist with coding tasks in this workspace.
+    harness: {type: acp, preset: opencode}
+    subagents: [codex, claude-code, opencode, gemini]
+  gemini:
+    description: Gemini CLI via ACP
+    instruction: Assist with coding tasks in this workspace.
+    harness: {type: acp, preset: gemini}
+    subagents: [codex, claude-code, opencode, gemini]

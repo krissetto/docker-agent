@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/docker/docker-agent/pkg/config"
+	"github.com/docker/docker-agent/pkg/config/latest"
 	"github.com/docker/docker-agent/pkg/userconfig"
 )
 
@@ -649,4 +651,20 @@ func TestResolveSources_URLReference(t *testing.T) {
 	source, ok := sources[expectedKey]
 	require.True(t, ok)
 	assert.Equal(t, testURL, source.Name())
+}
+
+func TestBuiltinACPHarnessTeam(t *testing.T) {
+	t.Parallel()
+	source, err := Resolve("acp-harnesses", nil)
+	require.NoError(t, err)
+	cfg, err := config.Load(t.Context(), source)
+	require.NoError(t, err)
+	require.Equal(t, "codex", cfg.Agents[0].Name)
+	require.Empty(t, cfg.Models)
+	for _, a := range cfg.Agents {
+		require.Empty(t, a.Model)
+		require.True(t, a.Harness.IsACP())
+		require.Equal(t, a.Name, a.Harness.Preset)
+		require.ElementsMatch(t, latest.ACPPresetNames(), a.Subagents.AgentNames())
+	}
 }
