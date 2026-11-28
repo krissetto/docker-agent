@@ -158,6 +158,9 @@ type workingDirPickerDialog struct {
 	// Double-click detection
 	lastClickTime  time.Time
 	lastClickIndex int
+
+	// agentName, when set, opens that agent instead of the default one.
+	agentName string
 }
 
 // NewWorkingDirPickerDialog creates a new working directory picker dialog.
@@ -220,6 +223,13 @@ func NewWorkingDirPickerDialog(ctx context.Context, recentDirs, favoriteDirs []s
 	d.rebuildRecentEntries()
 	d.loadBrowseDirectory()
 
+	return d
+}
+
+// NewAgentWorkingDirPickerDialog picks the workspace for a new agentName tab.
+func NewAgentWorkingDirPickerDialog(ctx context.Context, recentDirs, favoriteDirs []string, store *tuistate.Store, sessionWorkingDir, agentName string) Dialog {
+	d := NewWorkingDirPickerDialog(ctx, recentDirs, favoriteDirs, store, sessionWorkingDir).(*workingDirPickerDialog)
+	d.agentName = agentName
 	return d
 }
 
@@ -502,7 +512,7 @@ func (d *workingDirPickerDialog) handleSelection() tea.Cmd {
 
 	return tea.Sequence(
 		core.CmdHandler(CloseDialogMsg{}),
-		core.CmdHandler(messages.SpawnSessionMsg{WorkingDir: entry.path}),
+		core.CmdHandler(messages.SpawnSessionMsg{WorkingDir: entry.path, AgentName: d.agentName}),
 	)
 }
 
@@ -755,7 +765,11 @@ func (d *workingDirPickerDialog) renderBody(prepare bool) string {
 	if prepare {
 		d.textInput = input
 	}
-	header := RenderDialogHeader("Select Working Directory", inner, styles.DialogTitleStyle) + "\n" + d.renderTabs(inner)
+	title := "Select Working Directory"
+	if d.agentName != "" {
+		title = "Workspace for " + d.agentName
+	}
+	header := RenderDialogHeader(title, inner, styles.DialogTitleStyle) + "\n" + d.renderTabs(inner)
 	if d.section == sectionBrowse {
 		header += "\n" + input.View()
 	}

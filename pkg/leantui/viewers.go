@@ -191,8 +191,18 @@ func (m *model) attachSubagentViewer(ctx context.Context, id string) {
 			return
 		}
 	}
+	name := target.Name
+	if name == "" {
+		name = target.SessionID
+	}
+	m.openCanonicalViewer(ctx, target.SessionID, name)
+}
+
+// openCanonicalViewer attaches a live viewer to a session of this view's
+// owner through the portable PrepareSessionView route.
+func (m *model) openCanonicalViewer(ctx context.Context, sessionID, name string) {
 	if m.sessionViews != nil {
-		m.acquireSessionView(ctx, target.SessionID)
+		m.acquireSessionView(ctx, sessionID)
 		return
 	}
 	preparer, ok := m.app.SessionRuntime().(runtime.SessionViewPreparer)
@@ -201,7 +211,7 @@ func (m *model) attachSubagentViewer(ctx context.Context, id string) {
 		return
 	}
 	viewerCtx, cancel := context.WithCancel(m.viewers.ctx())
-	prepared, err := preparer.PrepareSessionView(viewerCtx, target.SessionID)
+	prepared, err := preparer.PrepareSessionView(viewerCtx, sessionID)
 	if err != nil {
 		cancel()
 		m.reportCapability(nil, err)
@@ -233,10 +243,6 @@ func (m *model) attachSubagentViewer(ctx context.Context, id string) {
 	view.watchViewerBranch(viewerCtx)
 	m.focusViewer(view, true)
 	m.refreshCommands(ctx)
-	name := target.Name
-	if name == "" {
-		name = target.SessionID
-	}
 	m.reportCapability("Live subagent viewer: "+name+". Sending targets this session; /back returns without cancelling it.", nil)
 }
 

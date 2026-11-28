@@ -744,7 +744,9 @@ func New(ctx context.Context, spawner SessionSpawner, initialApp *app.App, initi
 		cancelThemes:  cancelThemes,
 		themeChanges:  make(chan messages.ThemeFileChangedMsg),
 		buildCommandCategories: func(ctx context.Context, model tea.Model) []commands.Category {
-			return commands.BuildCommandCategories(ctx, model.(*appModel).application)
+			categories := commands.BuildCommandCategories(ctx, model.(*appModel).application)
+			commands.AttachHarnessCompletion(categories, func() []service.HarnessOption { return model.(*appModel).sessionState.HarnessOptions() })
+			return categories
 		},
 		tabBar:                        tb,
 		tuiStore:                      ts,
@@ -1552,6 +1554,9 @@ func (m *appModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.tabBar.Update(msg)
 
 	case messages.SpawnSessionMsg:
+		if msg.AgentName != "" {
+			return m.spawnAgentSession(msg.WorkingDir, msg.AgentName)
+		}
 		return m.handleSpawnSession(msg.WorkingDir)
 
 	case spawnedSessionMsg:
@@ -1969,6 +1974,18 @@ func (m *appModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case messages.SwitchAgentMsg:
 		return m.handleSwitchAgent(msg.AgentName)
+
+	case messages.HarnessCommandMsg:
+		return m.handleHarnessCommand(msg)
+
+	case messages.PickHarnessWorkingDirMsg:
+		return m.handlePickHarnessWorkingDir(msg)
+
+	case messages.SpawnHarnessChildMsg:
+		return m.handleSpawnHarnessChild(msg)
+
+	case harnessChildCreatedMsg:
+		return m.finishHarnessChild(msg)
 
 	case messages.ShowAgentDetailsMsg:
 		return m.handleShowAgentDetails(msg)
@@ -2767,9 +2784,24 @@ func (m *appModel) handleSpawnSession(workingDir string) (tea.Model, tea.Cmd) {
 		return m.openWorkingDirPicker()
 	}
 
+	return m.spawnAgentSession(workingDir, "")
+}
+
+// spawnAgentSession creates a tab through the host spawner, which owns the
+// workspace runtime for workingDir. An empty agentName uses the source default.
+func (m *appModel) spawnAgentSession(workingDir, agentName string) (tea.Model, tea.Cmd) {
 	ctx, owner := m.ctx(), m.supervisor
 	if m.asyncSessionSpawn {
 		ctx = m.spawnContext()
+	}
+	if agentName != "" {
+		// The spawner loads its own source; bind the name only to a view whose
+		// owner was confirmed under that source.
+		origin, ok := owner.RuntimeProvenance(m.application.SessionRuntime())
+		if !ok {
+			return m, notification.ErrorCmd("Cannot open " + agentName + " in another workspace: this view's source is unconfirmed. Open it from a session of the startup source.")
+		}
+		ctx = supervisor.WithSpawnRequest(ctx, supervisor.SpawnRequest{Agent: agentName, Origin: origin})
 	}
 	spawn := func() spawnedSessionMsg {
 		session, err := owner.PrepareSpawn(ctx, workingDir)

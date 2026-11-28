@@ -431,6 +431,9 @@ func (m *model) handleSlash(ctx context.Context, text string, mode busySubmitMod
 	case "model":
 		m.handleModelCommand(ctx, rest)
 		return true
+	case "harness":
+		m.handleHarnessCommand(ctx, rest)
+		return true
 	case "effort":
 		m.handleSetThinkingLevel(ctx, rest)
 		return true
@@ -1036,13 +1039,21 @@ func (m *model) handleConfirmKey(ctx context.Context, k ui.Key) {
 	case 'y', 'Y':
 		m.resolveConfirm(ctx, runtime.ResumeApprove())
 	case 'a', 'A':
-		m.resolveConfirm(ctx, runtime.ResumeApproveTool(m.screen.Confirm.Tool))
+		if !confirm.SingleUse {
+			m.resolveConfirm(ctx, runtime.ResumeApproveTool(m.screen.Confirm.Tool))
+		}
 	case 'b', 'B':
-		m.resolveConfirm(ctx, runtime.ResumeApproveBalanced())
+		if !confirm.SingleUse {
+			m.resolveConfirm(ctx, runtime.ResumeApproveBalanced())
+		}
 	case 's', 'S':
-		m.resolveConfirm(ctx, runtime.ResumeApproveAutonomous())
+		if !confirm.SingleUse {
+			m.resolveConfirm(ctx, runtime.ResumeApproveAutonomous())
+		}
 	case 'r', 'R':
-		confirm.Rejecting = true
+		if !confirm.SingleUse {
+			confirm.Rejecting = true
+		}
 	case 'n', 'N':
 		m.resolveConfirm(ctx, runtime.ResumeReject("rejected by user"))
 	}
@@ -1090,6 +1101,7 @@ func (m *model) resetConversation() {
 	m.lifecycle = lifecycle.State{}
 	m.elicitations, m.maxIterations = nil, nil
 	m.subagentSnapshot = nil
+	m.harnessPlan = nil
 	m.screen.Subagents = nil
 	m.majorHighWater = [2]uint64{}
 	m.majorNoticeVisible = false

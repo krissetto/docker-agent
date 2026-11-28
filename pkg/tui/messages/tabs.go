@@ -31,6 +31,7 @@ type RoutedMsg struct {
 // SpawnSessionMsg is sent when a new session should be created.
 type SpawnSessionMsg struct {
 	WorkingDir string // The working directory for the new session
+	AgentName  string // Optional agent; empty uses the source default
 }
 
 // SwitchTabMsg requests switching to a different session tab.

@@ -111,6 +111,8 @@ func (f *runExecFlags) configureSessionViewHost(ctx context.Context, b backend, 
 			opts := withTitleGenerator(factoryCtx, services, []app.Opt{app.WithRuntimeServices(services)})
 			if f.sessionReadOnly {
 				opts = append(opts, app.WithReadOnly())
+			} else {
+				opts = append(opts, app.WithDescendantInteractiveRoute())
 			}
 			return viewhost.ViewOwnerResources{Services: services, Sessions: sessions, NewApp: resolvedViewBuilder(sessions, decorate(opts))}, nil
 		}
@@ -141,6 +143,8 @@ func (f *runExecFlags) configureSessionViewHost(ctx context.Context, b backend, 
 	}
 	if f.sessionReadOnly {
 		opts = append(opts, app.WithReadOnly())
+	} else {
+		opts = append(opts, app.WithDescendantInteractiveRoute())
 	}
 	resources.NewApp = resolvedViewBuilder(sessions, decorate(opts))
 	return f.sessionViewHost.RegisterSessionOwner(identity, resources, true)

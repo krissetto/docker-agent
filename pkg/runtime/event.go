@@ -3,7 +3,9 @@ package runtime
 import (
 	"cmp"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/docker/docker-agent/pkg/chat"
 	"github.com/docker/docker-agent/pkg/config/types"
@@ -283,6 +285,56 @@ type ToolCallConfirmationEvent struct {
 }
 
 func (e *ToolCallConfirmationEvent) GetSessionID() string { return e.SessionID }
+
+// SingleUseApproval reports whether this confirmation only permits a single-use
+// approve/reject decision (such as an ACP harness permission request). It reads
+// only the immutable ToolDefinition metadata, never hook-enriched Metadata.
+func (e *ToolCallConfirmationEvent) SingleUseApproval() bool {
+	return e != nil && e.ToolDefinition.Metadata["acp_approval_only"] == "true"
+}
+
+// ApprovalTitle returns a display-safe action title for confirmation prompts,
+// preferring ACP title/description metadata and stripping control characters.
+func (e *ToolCallConfirmationEvent) ApprovalTitle() string {
+	if e == nil {
+		return ""
+	}
+	for _, candidate := range []string{
+		e.ToolDefinition.Metadata["acp_title"],
+		e.ToolDefinition.Description,
+		e.ToolCall.Function.Name,
+	} {
+		if cleaned := sanitizeApprovalTitle(candidate); cleaned != "" {
+			return cleaned
+		}
+	}
+	return "action"
+}
+
+func sanitizeApprovalTitle(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	prevSpace := false
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			if (r == '\n' || r == '\r' || r == '\t') && !prevSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+			continue
+		}
+		if unicode.IsSpace(r) {
+			if !prevSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		prevSpace = false
+	}
+	return strings.TrimSpace(b.String())
+}
 
 func ToolCallConfirmation(toolCall tools.ToolCall, toolDefinition tools.Tool, agentName string, metadata map[string]string) Event {
 	return &ToolCallConfirmationEvent{

@@ -212,7 +212,12 @@ func Run(ctx context.Context, out *Printer, cfg Config, rt runtime.CommandSource
 			case *runtime.AgentChoiceReasoningEvent:
 				out.Print(e.Content)
 			case *runtime.ToolCallConfirmationEvent:
-				result := out.PrintToolCallWithConfirmation(ctx, e.ToolCall, rd)
+				var result ConfirmationResult
+				if e.SingleUseApproval() {
+					result = out.PrintSingleUseConfirmation(ctx, e.ApprovalTitle(), e.ToolCall, rd)
+				} else {
+					result = out.PrintToolCallWithConfirmation(ctx, e.ToolCall, rd)
+				}
 				// If interrupted, skip resuming; the runtime will notice context cancellation and stop
 				if ctx.Err() != nil {
 					continue

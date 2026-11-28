@@ -71,6 +71,12 @@ func (d *toolConfirmationDialog) SetSize(width, height int) tea.Cmd {
 }
 
 func (d *toolConfirmationDialog) options() []Action {
+	if d.msg.SingleUseApproval() {
+		return []Action{
+			{Label: "No", Key: tea.KeyPressMsg{Code: 'N', Text: "N"}, Default: true, HideShortcut: true},
+			{Label: "Yes, once", Key: tea.KeyPressMsg{Code: 'Y', Text: "Y"}},
+		}
+	}
 	return []Action{
 		{Label: "No", Key: tea.KeyPressMsg{Code: 'N', Text: "N"}, Default: true, HideShortcut: true},
 		{Label: "Yes, once", Key: tea.KeyPressMsg{Code: 'Y', Text: "Y"}},
@@ -314,6 +320,9 @@ func (d *toolConfirmationDialog) CancelDialogCmd() tea.Cmd {
 
 // executeAction dispatches a confirmation decision.
 func (d *toolConfirmationDialog) executeAction(decision toolconfirm.Decision) (layout.Model, tea.Cmd) {
+	if d.msg.SingleUseApproval() && decision != toolconfirm.Approve && decision != toolconfirm.Reject {
+		return d, nil
+	}
 	if decision == toolconfirm.Reject {
 		cmd := d.CancelDialogCmd()
 		return d, cmd
@@ -406,7 +415,7 @@ func (d *toolConfirmationDialog) Update(msg tea.Msg) (layout.Model, tea.Cmd) {
 			return d, cmd
 		}
 
-		if (msg.String() == "r" || msg.String() == "R") && !d.responseSent {
+		if !d.msg.SingleUseApproval() && (msg.String() == "r" || msg.String() == "R") && !d.responseSent {
 			d.FocusDefaultAction()
 			d.BlurActions()
 			revealSelection = true
@@ -474,6 +483,9 @@ func (d *toolConfirmationDialog) content() (style lipgloss.Style, width int, hea
 	header = RenderDialogHeader(toolconfirm.Title, contentWidth, styles.DialogTitleStyle)
 	footer = d.renderDecisions(contentWidth)
 	var parts []string
+	if d.msg.SingleUseApproval() {
+		parts = append(parts, styles.SecondaryStyle.Render(d.msg.ApprovalTitle()))
+	}
 	if arguments := d.renderPreview(bodyWidth); arguments != "" {
 		parts = append(parts, arguments)
 	}

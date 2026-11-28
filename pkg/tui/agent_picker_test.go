@@ -66,7 +66,7 @@ func TestAgentPickerOpensFromCompleteTeamAndKeepsDirectory(t *testing.T) {
 	require.Contains(t, opened.Model.View(), "worker")
 }
 
-func newAgentPickerFixture(t *testing.T, remote bool) *parentNavigationFixture {
+func newAgentPickerFixture(t *testing.T, remote bool, spawner ...supervisor.SessionSpawner) *parentNavigationFixture {
 	t.Helper()
 	const source = "parent-navigation-team"
 	store := session.NewInMemorySessionStore()
@@ -142,7 +142,11 @@ func newAgentPickerFixture(t *testing.T, remote bool) *parentNavigationFixture {
 	application, err := app.NewResolved(t.Context(), sessions, selected, app.WithRuntimeServices(services), app.WithSubagentAttach(*selected.Info.Attach))
 	require.NoError(t, err)
 	f := &parentNavigationFixture{local: local, sessions: sessions, chain: chain, provider: provider}
-	host := supervisor.New(nil)
+	var spawn supervisor.SessionSpawner
+	if len(spawner) != 0 {
+		spawn = spawner[0]
+	}
+	host := supervisor.New(spawn)
 	scope := supervisor.NewViewOwnerScope()
 	identity := supervisor.ViewOwnerIdentity{Scope: scope, Source: source, RootSessionID: chain[0].ID, RootWorkingDir: dir, RootBinding: runtime.SessionBinding{AgentName: "director"}}
 	require.NoError(t, host.ConfigureSessionViews(t.Context(), supervisor.HostViewConfig{

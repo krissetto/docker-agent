@@ -37,6 +37,7 @@ func builtinCommands() []ui.Command {
 		{Name: "q", Desc: "Exit", Kind: ui.CmdBuiltin},
 
 		{Name: "new", Desc: "Start a new session", Kind: ui.CmdBuiltin},
+		{Name: "harness", Desc: "Open a coding harness: /harness [name|new|switch|spawn]", Kind: ui.CmdBuiltin},
 		{Name: "sessions", Desc: "Browse/resume sessions from the current directory", Kind: ui.CmdBuiltin},
 		{Name: "load", Desc: "Load a session by ID", Kind: ui.CmdBuiltin},
 		{Name: "delete", Desc: "Delete a session by ID", Kind: ui.CmdBuiltin},

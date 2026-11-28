@@ -68,6 +68,55 @@ type SpawnedSession struct {
 // whether it borrows or replaces the current runner's runtime ownership.
 type SessionSpawner func(ctx context.Context, workingDir string) (SpawnedSession, error)
 
+// ErrForeignSpawnOrigin rejects a spawn request whose originating view was not
+// confirmed to belong to the spawner's own source: the same agent name may
+// denote a different executable in another source.
+var ErrForeignSpawnOrigin = errors.New("this session belongs to another source; open the harness from a session of the launcher's source")
+
+// SpawnRequest binds a new session to Agent. Origin is the confirmed owner
+// provenance of the view that asked, so spawners never resolve the name in a
+// source other than the one the user browsed.
+type SpawnRequest struct {
+	Agent  string
+	Origin ViewOwnerIdentity
+}
+
+// Confirm accepts only an origin admitted under this spawner's scope and source.
+func (r SpawnRequest) Confirm(scope *ViewOwnerScope, source string) error {
+	if scope == nil || r.Origin.Scope != scope || r.Origin.Source != source {
+		return ErrForeignSpawnOrigin
+	}
+	return nil
+}
+
+type spawnRequestKey struct{}
+
+// WithSpawnRequest asks a SessionSpawner to bind the new session to
+// request.Agent instead of its source default.
+func WithSpawnRequest(ctx context.Context, request SpawnRequest) context.Context {
+	return context.WithValue(ctx, spawnRequestKey{}, request)
+}
+
+// SpawnRequestFrom returns the request installed by WithSpawnRequest.
+func SpawnRequestFrom(ctx context.Context) (SpawnRequest, bool) {
+	request, ok := ctx.Value(spawnRequestKey{}).(SpawnRequest)
+	return request, ok
+}
+
+// RuntimeProvenance reports the scope and source under which the owner of a
+// view's session runtime was admitted. Views without a registered owner are
+// unconfirmed.
+func (s *Supervisor) RuntimeProvenance(sessions runtime.SessionRuntime) (ViewOwnerIdentity, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, owner := range s.ownerResources {
+		if !owner.removed && sameSessionRuntime(owner.resources.Sessions, sessions) {
+			return owner.identity, true
+		}
+	}
+	return ViewOwnerIdentity{}, false
+}
+
 // Supervisor manages agent sessions.
 type Supervisor struct {
 	useSubagents         *bool

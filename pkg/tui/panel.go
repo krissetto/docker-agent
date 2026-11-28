@@ -19,6 +19,7 @@ import (
 	"github.com/docker/docker-agent/pkg/tui/core"
 	"github.com/docker/docker-agent/pkg/tui/dialog"
 	"github.com/docker/docker-agent/pkg/tui/messages"
+	"github.com/docker/docker-agent/pkg/tui/service"
 	"github.com/docker/docker-agent/pkg/tui/styles"
 	"github.com/docker/docker-agent/pkg/tui/subagentview"
 	"github.com/docker/docker-agent/pkg/tui/widgets/key"
@@ -39,6 +40,14 @@ type panelSessionData struct {
 	treeLiveObserved                 bool
 	todos                            []session.Todo
 	todosKnown, requested, attempted bool
+	// harnessPlan is the latest read-only plan reported by an external harness.
+	harnessPlan []runtime.HarnessPlanEntry
+}
+
+// harnessPlanShown reports whether the todos element shows a harness plan:
+// harness agents have no docker-agent todos of their own.
+func (data *panelSessionData) harnessPlanShown() bool {
+	return len(data.harnessPlan) > 0 && (!data.todosKnown || len(data.todos) == 0)
 }
 
 type panelTodosMsg struct {
@@ -208,6 +217,10 @@ func (m *appModel) ingestPanelEvent(owner string, event runtime.Event) {
 		if data.treeDialog != nil && m.dialogMgr.TopDialog() == data.treeDialog {
 			m.updateDialogCmd(dialog.SubagentsRefreshMsg{Dialog: data.treeDialog, Titles: map[string]string{event.SessionID: event.Title}})
 		}
+	case *runtime.HarnessPlanEvent:
+		data.harnessPlan = slices.Clone(event.Entries)
+		m.panelRevision++
+		data.revision = m.panelRevision
 	case *runtime.TodosChangedEvent:
 		m.panelRevision++
 		data.revision = m.panelRevision
@@ -347,6 +360,10 @@ func (m *appModel) panelElements() []panel.Element {
 				}
 				label = fmt.Sprintf("%d/%d todos", done, len(data.todos))
 			}
+			if data.harnessPlanShown() {
+				done, total := service.HarnessPlanProgress(data.harnessPlan)
+				label = fmt.Sprintf("%d/%d plan", done, total)
+			}
 		}
 		elements = append(elements, panel.Element{ID: id, Label: label})
 	}
@@ -400,6 +417,9 @@ func (m *appModel) openPanelElement(id messages.PanelElement) tea.Cmd {
 	case messages.PanelSubagents:
 		return m.openSubagentsTree()
 	case messages.PanelTodos:
+		if data.harnessPlanShown() {
+			return core.CmdHandler(dialog.OpenDialogMsg{Model: dialog.NewPanelDetailsDialog("Harness plan (read-only)", service.HarnessPlanLines(data.harnessPlan))})
+		}
 		return m.openTodos(messages.OpenTodosMsg{})
 	}
 	return core.CmdHandler(dialog.OpenDialogMsg{Model: dialog.NewPanelDetailsDialog(title, lines)})

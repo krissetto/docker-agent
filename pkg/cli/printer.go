@@ -89,9 +89,29 @@ func (p *Printer) PrintToolCall(toolCall tools.ToolCall) {
 
 // PrintToolCallWithConfirmation prints a tool call and prompts for confirmation
 func (p *Printer) PrintToolCallWithConfirmation(ctx context.Context, toolCall tools.ToolCall, rd io.Reader) ConfirmationResult {
-	p.Printf("\n%s\n", bold("🛠️ Tool call requires confirmation 🛠️"))
-	p.PrintToolCall(toolCall)
-	p.Printf("\n%s", bold("Can I run this tool? ([y]es/[b]alanced/[a]ll/[n]o): "))
+	return p.printConfirmation(ctx, false, "", toolCall, rd)
+}
+
+// PrintSingleUseConfirmation prints a single-use action confirmation prompt
+// (for ACP harness permissions) with only approve-once and reject choices.
+func (p *Printer) PrintSingleUseConfirmation(ctx context.Context, title string, toolCall tools.ToolCall, rd io.Reader) ConfirmationResult {
+	return p.printConfirmation(ctx, true, title, toolCall, rd)
+}
+
+func (p *Printer) printConfirmation(ctx context.Context, singleUse bool, title string, toolCall tools.ToolCall, rd io.Reader) ConfirmationResult {
+	if singleUse {
+		heading := "🛠️ Action requires confirmation 🛠️"
+		if title != "" {
+			heading = fmt.Sprintf("🛠️ Action requires confirmation: %s 🛠️", title)
+		}
+		p.Printf("\n%s\n", bold(heading))
+		p.PrintToolCall(toolCall)
+		p.Printf("\n%s", bold("Can I run this action? ([y]es/[n]o): "))
+	} else {
+		p.Printf("\n%s\n", bold("🛠️ Tool call requires confirmation 🛠️"))
+		p.PrintToolCall(toolCall)
+		p.Printf("\n%s", bold("Can I run this tool? ([y]es/[b]alanced/[a]ll/[n]o): "))
+	}
 
 	if !isatty.IsTerminal(os.Stdout.Fd()) {
 		return ConfirmationReject
@@ -115,11 +135,15 @@ func (p *Printer) PrintToolCallWithConfirmation(ctx context.Context, toolCall to
 				p.Print(bold("Yes 👍"))
 				return ConfirmationApprove
 			case 'b', 'B':
-				p.Print(bold("Yes, auto-approve safe commands 👍"))
-				return ConfirmationApproveBalanced
+				if !singleUse {
+					p.Print(bold("Yes, auto-approve safe commands 👍"))
+					return ConfirmationApproveBalanced
+				}
 			case 'a', 'A':
-				p.Print(bold("Yes to all 👍"))
-				return ConfirmationApproveSession
+				if !singleUse {
+					p.Print(bold("Yes to all 👍"))
+					return ConfirmationApproveSession
+				}
 			case 'n', 'N':
 				p.Print(bold("No 👎"))
 				return ConfirmationReject
@@ -143,9 +167,15 @@ func (p *Printer) PrintToolCallWithConfirmation(ctx context.Context, toolCall to
 	case "y":
 		return ConfirmationApprove
 	case "b":
-		return ConfirmationApproveBalanced
+		if !singleUse {
+			return ConfirmationApproveBalanced
+		}
+		return ConfirmationReject
 	case "a":
-		return ConfirmationApproveSession
+		if !singleUse {
+			return ConfirmationApproveSession
+		}
+		return ConfirmationReject
 	case "n":
 		return ConfirmationReject
 	default:

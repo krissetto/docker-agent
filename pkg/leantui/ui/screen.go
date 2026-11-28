@@ -81,6 +81,8 @@ type ConfirmModel struct {
 	Rejecting    bool
 	RejectReason string
 	Tool         string
+	Title        string
+	SingleUse    bool
 	View         ToolView
 	SessionID    string
 	RequestID    string
@@ -90,8 +92,17 @@ func (c *ConfirmModel) Render(width int) []string {
 	if c.Rejecting {
 		return WrapANSI("Reject reason (Enter submits, Esc returns): "+c.RejectReason, width)
 	}
-	lines := []string{Truncate(StWarning().Render("● Approve tool call"), width)}
+	heading := "● Approve tool call"
+	prompt := "[y] yes   [a] always this tool   [b] auto-approve safe   [s] whole session   [n] no   [r] reject with reason"
+	if c.SingleUse {
+		heading = "● Approve action"
+		if c.Title != "" {
+			heading += ": " + c.Title
+		}
+		prompt = "[y] yes, once   [n] no"
+	}
+	lines := []string{Truncate(StWarning().Render(heading), width)}
 	lines = append(lines, RenderTool(c.View, width)...)
-	lines = append(lines, Truncate(StMuted().Render("[y] yes   [a] always this tool   [b] auto-approve safe   [s] whole session   [n] no   [r] reject with reason"), width))
+	lines = append(lines, Truncate(StMuted().Render(prompt), width))
 	return lines
 }

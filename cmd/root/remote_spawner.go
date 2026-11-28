@@ -29,13 +29,16 @@ func (b *remoteBackend) remoteSpawner(services app.Services, sessions runtime.Se
 		// The Kit owns both ends of this connection; let its workspace runtime
 		// choose the default from the current team generation. Standalone remote
 		// clients can still talk to older servers that require an explicit name.
-		var agentName, model string
-		if !b.flags.managedAPI {
+		agentName, err := b.flags.requestedSpawnAgent(ctx)
+		if err != nil {
+			return tui.SpawnedSession{}, err
+		}
+		model := ""
+		if agentName == "" && !b.flags.managedAPI {
 			remote, ok := services.(*runtime.RemoteServices)
 			if !ok {
 				return tui.SpawnedSession{}, runtime.ErrUnsupported
 			}
-			var err error
 			agentName, err = remote.DefaultAgentName(ctx)
 			if err != nil {
 				return tui.SpawnedSession{}, err
@@ -123,6 +126,8 @@ func (b *remoteBackend) remoteCreatedApp(ctx context.Context, services app.Servi
 	opts := withTitleGenerator(ctx, services, []app.Opt{app.WithRuntimeServices(services)})
 	if b.flags.sessionReadOnly {
 		opts = append(opts, app.WithReadOnly())
+	} else {
+		opts = append(opts, app.WithDescendantInteractiveRoute())
 	}
 	if b.flags.sessionViewHost != nil {
 		resources := viewhost.ViewOwnerResources{Services: services, Sessions: sessions, NewApp: resolvedViewBuilder(sessions, opts)}

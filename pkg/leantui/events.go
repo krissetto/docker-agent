@@ -309,6 +309,8 @@ func (m *model) handleEvent(ctx context.Context, ev any) {
 		toolDef := ui.EnsureToolDefinition(e.ToolCall, e.ToolDefinition)
 		m.screen.Confirm = &ui.ConfirmModel{
 			Tool:      toolDef.Name,
+			Title:     e.ApprovalTitle(),
+			SingleUse: e.SingleUseApproval(),
 			View:      *ui.NewToolView(e.GetAgentName(), e.ToolCall, toolDef, tuitypes.ToolStatusConfirmation),
 			SessionID: e.SessionID,
 			RequestID: e.RequestID,
@@ -337,6 +339,10 @@ func (m *model) handleEvent(ctx context.Context, ev any) {
 		}
 	case *runtime.TeamInfoEvent:
 		m.applyTeamInfo(ctx, e)
+	case *runtime.HarnessPlanEvent:
+		if m.app != nil && m.app.Session() != nil && e.SessionID == m.app.Session().ID {
+			m.applyHarnessPlan(e.Entries, seed)
+		}
 	case *runtime.SessionCompactionEvent:
 		if !shared {
 			m.lifecycle, _ = m.lifecycle.Apply(e)

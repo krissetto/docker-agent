@@ -11,6 +11,22 @@ type (
 		WorkingDir string
 	}
 
+	// HarnessCommandMsg carries the raw /harness argument.
+	HarnessCommandMsg struct{ Argument string }
+
+	// PickHarnessWorkingDirMsg chooses a workspace for a new harness tab.
+	PickHarnessWorkingDirMsg struct{ AgentName string }
+
+	// SpawnHarnessChildMsg starts a harness as a child of the active session
+	// and opens its canonical view. An empty Task leaves the child idle.
+	// ChildName is the parent's display name (alias) to bind; empty uses the
+	// first unambiguous one.
+	SpawnHarnessChildMsg struct {
+		AgentName string
+		ChildName string
+		Task      string
+	}
+
 	// SwitchAgentMsg switches to a different agent.
 	SwitchAgentMsg struct{ AgentName string }
 

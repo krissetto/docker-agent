@@ -19,6 +19,7 @@ import (
 	"github.com/docker/docker-agent/pkg/tui/components/toolcommon"
 	"github.com/docker/docker-agent/pkg/tui/core"
 	"github.com/docker/docker-agent/pkg/tui/messages"
+	"github.com/docker/docker-agent/pkg/tui/service"
 )
 
 // ExecuteFunc is a function that executes a command with an optional argument.
@@ -342,6 +343,17 @@ func builtInSessionCommands() []Item {
 			Immediate:    true,
 			Execute: func(arg string) tea.Cmd {
 				return core.CmdHandler(messages.NewSessionMsg{WorkingDir: strings.TrimSpace(arg)})
+			},
+		},
+		{
+			ID:           "session.harness",
+			Label:        "Harness",
+			SlashCommand: "/harness",
+			Description:  "Open a coding harness in a new tab, switch to it, or spawn it as a child",
+			Category:     "Session",
+			Immediate:    true,
+			Execute: func(arg string) tea.Cmd {
+				return core.CmdHandler(messages.HarnessCommandMsg{Argument: arg})
 			},
 		},
 		{
@@ -830,6 +842,70 @@ func attachDropCompletion(items []Item, source attachedFilesSource) {
 			return dropCandidates(source)
 		}
 		return
+	}
+}
+
+// HarnessCandidates completes /harness verbs, then names from the active
+// source's roster. Spawn only offers harnesses the current agent may spawn.
+func HarnessCandidates(options []service.HarnessOption, arg string) []ArgumentCandidate {
+	fields := strings.Fields(arg)
+	trailing := strings.HasSuffix(arg, " ")
+	verbs := []ArgumentCandidate{
+		{Label: "new", Description: "New tab: /harness new <name> [dir]", Value: "new "},
+		{Label: "switch", Description: "Continue this conversation with a harness", Value: "switch "},
+		{Label: "spawn", Description: "Child of this session: /harness spawn <name> [task]", Value: "spawn "},
+	}
+	var candidates []ArgumentCandidate
+	switch {
+	case len(fields) == 0 || (len(fields) == 1 && !trailing):
+		prefix := ""
+		if len(fields) == 1 {
+			prefix = fields[0]
+		}
+		for _, verb := range verbs {
+			if strings.HasPrefix(verb.Label, prefix) {
+				candidates = append(candidates, verb)
+			}
+		}
+		for _, o := range options {
+			if strings.HasPrefix(o.Agent.Name, prefix) {
+				candidates = append(candidates, ArgumentCandidate{Label: o.Agent.Name, Description: o.Agent.Harness + " · open picker", Value: o.Agent.Name})
+			}
+		}
+	case len(fields) == 1 || (len(fields) == 2 && !trailing):
+		verb, prefix := fields[0], ""
+		if len(fields) == 2 {
+			prefix = fields[1]
+		}
+		if verb != "new" && verb != "switch" && verb != "spawn" {
+			return nil
+		}
+		for _, o := range options {
+			if !strings.HasPrefix(o.Agent.Name, prefix) || (verb == "switch" && o.Current) {
+				continue
+			}
+			candidate := ArgumentCandidate{Label: o.Agent.Name, Description: o.Agent.Harness, Value: verb + " " + o.Agent.Name + " "}
+			if verb == "spawn" && !o.Child {
+				candidate.Description += " · not a subagent of the current agent"
+				candidate.Disabled = true
+			}
+			candidates = append(candidates, candidate)
+		}
+	}
+	return candidates
+}
+
+// AttachHarnessCompletion wires /harness completion to the live roster.
+func AttachHarnessCompletion(categories []Category, options func() []service.HarnessOption) {
+	for i := range categories {
+		for j := range categories[i].Commands {
+			if categories[i].Commands[j].ID == "session.harness" {
+				categories[i].Commands[j].CompleteArgumentFor = func(arg string) []ArgumentCandidate {
+					return HarnessCandidates(options(), arg)
+				}
+				return
+			}
+		}
 	}
 }
 

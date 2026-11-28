@@ -127,7 +127,7 @@ func (f *newFlags) runNewCommand(cmd *cobra.Command, args []string) (commandErr 
 		RootBinding: runtime.SessionBinding{AgentName: rt.CurrentAgentName(ctx)},
 	}, viewhost.ViewOwnerResources{
 		Services: rt, Sessions: sessions,
-		NewApp:  resolvedViewBuilder(sessions, withTitleGenerator(ctx, rt, []app.Opt{app.WithRuntimeServices(rt)})),
+		NewApp:  resolvedViewBuilder(sessions, withTitleGenerator(ctx, rt, []app.Opt{app.WithRuntimeServices(rt), app.WithDescendantInteractiveRoute()})),
 		Cleanup: func() { _ = supervisor.Shutdown(context.WithoutCancel(ctx)) },
 	}, true); err != nil {
 		return err
@@ -137,7 +137,8 @@ func (f *newFlags) runNewCommand(cmd *cobra.Command, args []string) (commandErr 
 }
 
 func runTUI(ctx context.Context, rt app.Services, sessions runtime.SessionRuntime, sess *session.Session, binding runtime.SessionBinding, spawner tui.SessionSpawner, cleanup func(), tuiOpts []tui.Option, opts ...app.Opt) error {
-	a := app.New(ctx, sessions, sess, binding, withTitleGenerator(ctx, rt, opts)...)
+	appOpts := append(append([]app.Opt(nil), opts...), app.WithDescendantInteractiveRoute())
+	a := app.New(ctx, sessions, sess, binding, withTitleGenerator(ctx, rt, appOpts)...)
 	return runTUIWrapped(ctx, a, spawner, cleanup, tuiOpts, nil)
 }
 

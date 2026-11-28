@@ -1635,6 +1635,8 @@ func (f *runExecFlags) buildAppOpts(args []string) ([]app.Opt, error) {
 	}
 	if f.sessionReadOnly {
 		opts = append(opts, app.WithReadOnly())
+	} else {
+		opts = append(opts, app.WithDescendantInteractiveRoute())
 	}
 	return opts, nil
 }
@@ -1754,15 +1756,36 @@ func (f *runExecFlags) createSessionSpawner(agentSource config.Source, services 
 	}
 }
 
+// requestedSpawnAgent returns the agent a spawn request names, accepting it only
+// from a view confirmed under this host's source: another source may declare
+// the same name for a different executable.
+func (f *runExecFlags) requestedSpawnAgent(ctx context.Context) (string, error) {
+	request, ok := viewhost.SpawnRequestFrom(ctx)
+	if !ok {
+		return "", nil
+	}
+	if err := request.Confirm(f.sessionViewScope, f.sessionViewSource); err != nil {
+		return "", fmt.Errorf("cannot open %s: %w", request.Agent, err)
+	}
+	return request.Agent, nil
+}
+
 // spawnBorrowedSession opens a fresh session on the shared session registry.
 func (f *runExecFlags) spawnBorrowedSession(ctx context.Context, services app.Services, sessions runtime.SessionRuntime, workingDir string) (tui.SpawnedSession, error) {
 	local, ok := services.(*runtime.LocalRuntime)
 	if !ok {
 		return tui.SpawnedSession{}, runtime.ErrUnsupported
 	}
-	agentName, err := local.DefaultAgentName()
+	agentName, err := f.requestedSpawnAgent(ctx)
 	if err != nil {
 		return tui.SpawnedSession{}, err
+	}
+	if agentName == "" {
+		if agentName, err = local.DefaultAgentName(); err != nil {
+			return tui.SpawnedSession{}, err
+		}
+	} else if local.AgentExecutionCapabilities(agentName) == nil {
+		return tui.SpawnedSession{}, fmt.Errorf("agent %q is not part of this source", agentName)
 	}
 	spawnReq := f.createSessionRequest(workingDir)
 	spawnReq.AgentName = agentName
@@ -1775,6 +1798,11 @@ func (f *runExecFlags) spawnBorrowedSession(ctx context.Context, services app.Se
 	)
 	binding := sessionSessionBinding(ctx, services, newSess)
 	opts := withTitleGenerator(ctx, services, []app.Opt{app.WithRuntimeServices(services)})
+	if f.sessionReadOnly {
+		opts = append(opts, app.WithReadOnly())
+	} else {
+		opts = append(opts, app.WithDescendantInteractiveRoute())
+	}
 	if f.sessionViewHost != nil {
 		resources := viewhost.ViewOwnerResources{Services: services, Sessions: sessions, NewApp: resolvedViewBuilder(sessions, opts)}
 		if err := f.sessionViewHost.RegisterSessionOwner(f.freshViewOwnerIdentity(newSess), resources, false); err != nil {
@@ -1802,7 +1830,11 @@ type ownedSessionResources struct {
 // spawnOwnedSession retains the ordinary fresh-session behavior on top of the
 // same private resource construction used by host-owned view acquisition.
 func (f *runExecFlags) spawnOwnedSession(ctx context.Context, agentSource config.Source, store session.Store, workingDir string) (tui.SpawnedSession, error) {
-	resources, err := f.buildOwnedSessionResourcesForAgent(ctx, agentSource, store, workingDir, "")
+	agentName, err := f.requestedSpawnAgent(ctx)
+	if err != nil {
+		return tui.SpawnedSession{}, err
+	}
+	resources, err := f.buildOwnedSessionResourcesForAgent(ctx, agentSource, store, workingDir, agentName)
 	if err != nil {
 		return tui.SpawnedSession{}, err
 	}
@@ -1905,6 +1937,8 @@ func (f *runExecFlags) buildLoadedSessionResourcesForAgent(ctx context.Context, 
 	}
 	if f.sessionReadOnly {
 		opts = append(opts, app.WithReadOnly())
+	} else {
+		opts = append(opts, app.WithDescendantInteractiveRoute())
 	}
 
 	var once sync.Once

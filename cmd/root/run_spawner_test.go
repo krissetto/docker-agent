@@ -24,6 +24,7 @@ import (
 	"github.com/docker/docker-agent/pkg/team"
 	"github.com/docker/docker-agent/pkg/tools"
 	"github.com/docker/docker-agent/pkg/tui"
+	viewhost "github.com/docker/docker-agent/pkg/tui/service/supervisor"
 )
 
 // TestSpawnerOwnsRuntimeForAnotherWorkingDir pins the tab/working-directory
@@ -519,4 +520,47 @@ func TestBorrowedNewTabUsesTeamDefaultRatherThanRuntimeSelection(t *testing.T) {
 	require.NotNil(t, spawned.App.SessionHandle())
 	assert.Equal(t, "root", spawned.App.SessionHandle().AgentName())
 	assert.Equal(t, "worker", original.SessionHandle().AgentName())
+}
+
+func TestNewTabSpawnRequestsHonorAgentOnlyFromConfirmedSource(t *testing.T) {
+	workingDir := t.TempDir()
+	rt, err := runtime.NewLocalRuntime(t.Context(), team.New(team.WithAgents(
+		agent.New("root", "root instructions", agent.WithModel(rootTestProvider{})),
+		agent.New("coder", "coder instructions", agent.WithModel(rootTestProvider{})),
+	)), runtime.WithSessionStore(session.NewInMemorySessionStore()), runtime.WithWorkingDir(workingDir))
+	require.NoError(t, err)
+	owner := runtime.NewSessionRuntimeSupervisor(rt)
+	t.Cleanup(func() { require.NoError(t, owner.Shutdown(context.WithoutCancel(t.Context()))) })
+	flags := &runExecFlags{sessionViewScope: viewhost.NewViewOwnerScope(), sessionViewSource: "startup.yaml"}
+	flags.runConfig.WorkingDir = workingDir
+	spawner := flags.createSessionSpawner(nil, rt, owner.Runtime())
+	request := func(source, name string, scope *viewhost.ViewOwnerScope) context.Context {
+		return viewhost.WithSpawnRequest(t.Context(), viewhost.SpawnRequest{Agent: name, Origin: viewhost.ViewOwnerIdentity{Scope: scope, Source: source}})
+	}
+
+	spawned, err := spawner(request("startup.yaml", "coder", flags.sessionViewScope), workingDir)
+	require.NoError(t, err)
+	t.Cleanup(spawned.App.Close)
+	assert.Equal(t, "coder", spawned.App.SessionHandle().AgentName())
+
+	_, err = spawner(request("startup.yaml", "elsewhere", flags.sessionViewScope), workingDir)
+	require.ErrorContains(t, err, `agent "elsewhere" is not part of this source`)
+
+	// A foreign view naming an agent this source also declares must not run
+	// this source's executable under that name.
+	for name, ctx := range map[string]context.Context{
+		"other source": request("foreign.yaml", "coder", flags.sessionViewScope),
+		"other scope":  request("startup.yaml", "coder", viewhost.NewViewOwnerScope()),
+		"unconfirmed":  request("", "coder", nil),
+	} {
+		_, err := spawner(ctx, workingDir)
+		require.ErrorIs(t, err, viewhost.ErrForeignSpawnOrigin, name)
+	}
+	_, err = (&runExecFlags{}).createSessionSpawner(nil, rt, owner.Runtime())(request("startup.yaml", "coder", flags.sessionViewScope), workingDir)
+	require.ErrorIs(t, err, viewhost.ErrForeignSpawnOrigin, "a host without a view scope confirms nothing")
+
+	plain, err := spawner(t.Context(), workingDir)
+	require.NoError(t, err, "generic /new is unchanged")
+	t.Cleanup(plain.App.Close)
+	assert.Equal(t, "root", plain.App.SessionHandle().AgentName())
 }
