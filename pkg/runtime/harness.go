@@ -1,12 +1,14 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,7 +27,8 @@ func (r *LocalRuntime) runHarnessAgent(ctx context.Context, sess *session.Sessio
 	ctx, span := r.startSpan(ctx, "runtime.harness", trace.WithAttributes(traceAttributesForHarness(sess, a)...))
 	defer span.End()
 
-	provider, err := r.newHarnessProvider(harnessConfigFor(ctx, a))
+	cfg := harnessConfigFor(ctx, a)
+	provider, err := r.newHarnessProvider(cfg)
 	if err != nil {
 		msg := fmt.Sprintf("failed to configure harness: %v", err)
 		events.Emit(ErrorWithCodeForSession(sess.ID, ErrorCodeModelError, msg))
@@ -37,11 +40,17 @@ func (r *LocalRuntime) runHarnessAgent(ctx context.Context, sess *session.Sessio
 
 	var presentation []chat.AssistantPart
 	var presentationText chat.AssistantTextAppender
+	// Session transports may emit permission prompts concurrently with streamed events.
+	var presentationMu sync.Mutex
 	liveEvents := events
 	events = EventSinkFunc(func(event Event) {
+		presentationMu.Lock()
+		defer presentationMu.Unlock()
 		presentation = capturePresentation(&presentationText, presentation, event)
 		liveEvents.Emit(event)
 	})
+	opener, persistent := useHarnessSessions(cfg, provider)
+	binding := r.harnessBindingFor(ctx, sess, a, cfg)
 
 	modelID := agentModelLabel(ctx, a)
 	events.Emit(AgentInfo(a.Name(), modelID, a.Description(), a.WelcomeMessage()))
@@ -56,7 +65,7 @@ func (r *LocalRuntime) runHarnessAgent(ctx context.Context, sess *session.Sessio
 
 	// Harnesses accept one user prompt; run lifecycle hooks but do not forward injected instructions.
 	r.executeTurnStartHooks(ctx, sess, a, events)
-	harnessSessionID := harnessSessionIDFor(sess, a)
+	harnessSessionID := sess.AttributesSnapshot()[binding.attribute]
 	messages := harnessInputMessages(sess, harnessSessionID)
 	stop, msg, rewritten := r.executeBeforeLLMCallHooks(ctx, sess, a, modelID, 1, messages)
 	if stop {
@@ -93,6 +102,10 @@ func (r *LocalRuntime) runHarnessAgent(ctx context.Context, sess *session.Sessio
 	var finalResult string
 	var usage *chat.Usage
 	var cost float64
+	var sessionCost *float64
+	var stopReason string
+	var contextUsed, contextSize int64
+	toolOutputs := make(map[string]string)
 	toolCallSeq := 0
 	pendingToolCalls := make(map[string]harnessToolCall)
 	startToolCall := func(ev harness.Event) harnessToolCall {
@@ -128,6 +141,10 @@ func (r *LocalRuntime) runHarnessAgent(ctx context.Context, sess *session.Sessio
 			return
 		}
 		result := harnessToolResult(ev)
+		if persistent {
+			// Session transports report real outputs; never invent a completion summary.
+			result = &tools.ToolCallResult{Output: ev.ToolOutput, IsError: ev.ToolError}
+		}
 		events.Emit(ToolCallResponse(pending.call.ID, pending.definition, result, result.Output, a.Name()))
 		delete(pendingToolCalls, pending.key)
 	}
@@ -152,7 +169,8 @@ func (r *LocalRuntime) runHarnessAgent(ctx context.Context, sess *session.Sessio
 			if ev.Text == "" {
 				return
 			}
-			if isHarnessReplayText(streamed.String(), ev.Text) {
+			// Session transports stream true chunks: a repeated chunk ("ha", "ha") is content.
+			if !persistent && isHarnessReplayText(streamed.String(), ev.Text) {
 				return
 			}
 			streamed.WriteString(ev.Text)
@@ -183,6 +201,26 @@ func (r *LocalRuntime) runHarnessAgent(ctx context.Context, sess *session.Sessio
 			events.Emit(ToolCall(pending.call, pending.definition, a.Name()))
 		case harness.EventToolResult:
 			completeToolCall(ev)
+		case harness.EventToolOutput:
+			pending, ok := pendingToolCallForEvent(pendingToolCalls, ev)
+			if !ok || ev.ToolOutput == "" {
+				return
+			}
+			if delta := harnessOutputDelta(toolOutputs[pending.key], ev.ToolOutput); delta != "" {
+				events.Emit(ToolCallOutput(pending.call.ID, pending.definition, delta, a.Name()))
+			}
+			toolOutputs[pending.key] = ev.ToolOutput
+		case harness.EventPlan:
+			events.Emit(HarnessPlan(sess.ID, a.Name(), ev.Plan))
+		case harness.EventContextUsage:
+			if ev.ContextSize > 0 || ev.ContextUsed > 0 {
+				contextUsed, contextSize = int64(ev.ContextUsed), int64(ev.ContextSize)
+				u := SessionUsage(sess, contextSize, a.CompactionThreshold())
+				// The owner recomputes context length from these counters on commit.
+				u.InputTokens = harnessContextInput(contextUsed, u.OutputTokens)
+				u.ContextLength = u.InputTokens + u.OutputTokens
+				events.Emit(NewTokenUsageEvent(sess.ID, a.Name(), u))
+			}
 		case harness.EventResult:
 			if ev.Result != "" {
 				finalResult = ev.Result
@@ -191,15 +229,51 @@ func (r *LocalRuntime) runHarnessAgent(ctx context.Context, sess *session.Sessio
 				usage = harnessUsage(ev.Usage)
 				cost = ev.Usage.TotalCostUSD
 			}
+			if ev.StopReason != "" {
+				stopReason = ev.StopReason
+			}
+		}
+		if ev.SessionCost != nil {
+			c := *ev.SessionCost
+			sessionCost = &c
 		}
 	}
-	if harnessSessionID == "" {
+	var borrowed *borrowedHarnessSession
+	var costBaseline *float64
+	switch {
+	case persistent:
+		borrowed, err = r.acquireHarnessSession(ctx, sess, a, opener, binding, harnessSessionID)
+		if err != nil {
+			break
+		}
+		costBaseline = borrowed.live.cost
+		// Persist the conversation as soon as it is open, so a failed or
+		// canceled turn resumes instead of starting a duplicate conversation.
+		// A cold resume already holds the durable ID and writes nothing.
+		if id := strings.TrimSpace(borrowed.live.session.ID()); id != "" && id != harnessSessionID {
+			if perr := r.storeHarnessSessionID(context.WithoutCancel(ctx), sess, binding.attribute, id); perr != nil {
+				// Prompting an unrecorded conversation would orphan it on the next restart.
+				borrowed.finish(ctx, true)
+				err = fmt.Errorf("cannot record harness session %s: %w", id, perr)
+				break
+			}
+			harnessSessionID = id
+		}
+		err = r.promptHarnessSession(ctx, sess, a, borrowed.live.session, prompt, events, handleEvent)
+		if sessionCost != nil {
+			borrowed.live.cost = sessionCost
+		}
+		borrowed.finish(ctx, false)
+	case harnessSessionID == "":
 		err = provider.Run(ctx, prompt, handleEvent)
-	} else {
+	default:
 		err = provider.Resume(ctx, harnessSessionID, prompt, handleEvent)
 	}
+	if err == nil && persistent && (stopReason == harnessStopCancelled || ctx.Err() != nil) {
+		err = context.Canceled
+	}
 	if err != nil {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || stopReason == harnessStopCancelled {
 			completeRemainingToolCalls(tools.ResultError("External harness was canceled."))
 			span.RecordError(ctx.Err())
 			span.SetStatus(codes.Error, "harness canceled")
@@ -216,10 +290,20 @@ func (r *LocalRuntime) runHarnessAgent(ctx context.Context, sess *session.Sessio
 		return endReason
 	}
 	if reportedHarnessSessionID != "" && reportedHarnessSessionID != harnessSessionID {
-		r.rememberHarnessSessionID(ctx, sess, a, reportedHarnessSessionID)
+		r.rememberHarnessSessionID(ctx, sess, a, binding.attribute, reportedHarnessSessionID)
+	}
+	if persistent && sessionCost != nil {
+		if turnCost, ok := harnessTurnCost(costBaseline, sessionCost); ok {
+			cost = turnCost
+		}
+		r.rememberHarnessCost(ctx, sess, a, binding, *sessionCost)
 	}
 
-	completeRemainingToolCalls(harnessToolCompletedResult())
+	if persistent {
+		completeRemainingToolCalls(harnessToolUnreportedResult())
+	} else {
+		completeRemainingToolCalls(harnessToolCompletedResult())
+	}
 
 	content := strings.TrimSpace(streamed.String())
 	if content == "" && strings.TrimSpace(finalResult) != "" {
@@ -243,8 +327,15 @@ func (r *LocalRuntime) runHarnessAgent(ctx context.Context, sess *session.Sessio
 		c := cost
 		hookCost = &c
 	}
+	finishReason := harnessFinishReason(stopReason)
+	if finishReason == chat.FinishReasonRefusal {
+		events.Emit(Warning("The external harness refused to continue this turn.", a.Name()))
+	}
 	r.executeAfterLLMCallHooks(ctx, sess, a, modelID, content, usage, hookCost)
-	r.recordHarnessAssistantMessage(sess, a, content, modelID, usage, cost, presentation, messageID, events)
+	presentationMu.Lock()
+	parts := slices.Clone(presentation)
+	presentationMu.Unlock()
+	r.recordHarnessTurn(sess, a, harnessTurnRecord{content: content, modelID: modelID, usage: usage, cost: cost, presentation: parts, messageID: messageID, finishReason: finishReason, contextUsed: contextUsed, contextSize: contextSize}, events)
 	r.executeStopHooks(ctx, sess, a, content, events)
 
 	span.SetAttributes(attribute.Int("content.length", len(content)))
@@ -333,6 +424,18 @@ func harnessToolResult(ev harness.Event) *tools.ToolCallResult {
 	return tools.ResultSuccess(output)
 }
 
+// harnessToolUnreportedResult closes a session-transport tool call whose
+// terminal status the harness never reported; it claims neither outcome.
+func harnessToolUnreportedResult() *tools.ToolCallResult {
+	return &tools.ToolCallResult{Output: "The external harness did not report this tool call's outcome."}
+}
+
+// harnessContextInput is the input counter that makes input+output equal the
+// harness-reported context window, so projections derive the reported value.
+func harnessContextInput(contextUsed, output int64) int64 {
+	return max(contextUsed-output, 0)
+}
+
 func harnessToolCompletedResult() *tools.ToolCallResult {
 	return tools.ResultSuccess("Completed by external harness.")
 }
@@ -384,6 +487,22 @@ func harnessUsage(u *harness.Usage) *chat.Usage {
 }
 
 func (r *LocalRuntime) recordHarnessAssistantMessage(sess *session.Session, a *agent.Agent, content, modelID string, usage *chat.Usage, cost float64, presentation []chat.AssistantPart, messageID string, events EventSink) {
+	r.recordHarnessTurn(sess, a, harnessTurnRecord{content: content, modelID: modelID, usage: usage, cost: cost, presentation: presentation, messageID: messageID}, events)
+}
+
+type harnessTurnRecord struct {
+	content, modelID         string
+	usage                    *chat.Usage
+	cost                     float64
+	presentation             []chat.AssistantPart
+	messageID                string
+	finishReason             chat.FinishReason
+	contextUsed, contextSize int64
+}
+
+func (r *LocalRuntime) recordHarnessTurn(sess *session.Session, a *agent.Agent, rec harnessTurnRecord, events EventSink) {
+	content, modelID, usage, cost, presentation, messageID := rec.content, rec.modelID, rec.usage, rec.cost, rec.presentation, rec.messageID
+	finishReason := cmp.Or(rec.finishReason, chat.FinishReasonStop)
 	if strings.TrimSpace(content) == "" && usage == nil && len(presentation) == 0 {
 		return
 	}
@@ -397,7 +516,7 @@ func (r *LocalRuntime) recordHarnessAssistantMessage(sess *session.Session, a *a
 		Usage:        usage,
 		Model:        modelID,
 		Cost:         cost,
-		FinishReason: chat.FinishReasonStop,
+		FinishReason: finishReason,
 	}
 	if strings.TrimSpace(content) == "" && usage == nil && len(presentation) > 0 {
 		message := session.NewAgentMessage(a.Name(), &msg)
@@ -412,14 +531,18 @@ func (r *LocalRuntime) recordHarnessAssistantMessage(sess *session.Session, a *a
 		return
 	}
 	input := usage.InputTokens + usage.CachedInputTokens + usage.CacheWriteTokens
+	if rec.contextUsed > 0 {
+		// A harness-reported context window is authoritative over per-turn token counts.
+		input = harnessContextInput(rec.contextUsed, usage.OutputTokens)
+	}
 	sess.SetUsage(input, usage.OutputTokens)
 	msgUsage := &MessageUsage{
 		Usage:        *usage,
 		Cost:         cost,
 		Model:        modelID,
-		FinishReason: chat.FinishReasonStop,
+		FinishReason: finishReason,
 	}
-	usageEvent := SessionUsage(sess, 0, a.CompactionThreshold())
+	usageEvent := SessionUsage(sess, rec.contextSize, a.CompactionThreshold())
 	usageEvent.LastMessage = msgUsage
 	events.Emit(NewTokenUsageEvent(sess.ID, a.Name(), usageEvent))
 	if shouldWarnOnCacheMiss(sess, msgUsage) {
@@ -435,8 +558,12 @@ func harnessSessionIDFor(sess *session.Session, a *agent.Agent) string {
 	return sess.AttributesSnapshot()[harnessSessionAttributeKey(sess, a)]
 }
 
-func (r *LocalRuntime) rememberHarnessSessionID(ctx context.Context, sess *session.Session, a *agent.Agent, harnessSessionID string) {
-	if err := r.commitSessionAttribute(ctx, sess, harnessSessionAttributeKey(sess, a), harnessSessionID); err != nil {
+func (r *LocalRuntime) storeHarnessSessionID(ctx context.Context, sess *session.Session, attribute, harnessSessionID string) error {
+	return r.commitSessionAttribute(ctx, sess, attribute, harnessSessionID)
+}
+
+func (r *LocalRuntime) rememberHarnessSessionID(ctx context.Context, sess *session.Session, a *agent.Agent, attribute, harnessSessionID string) {
+	if err := r.storeHarnessSessionID(ctx, sess, attribute, harnessSessionID); err != nil {
 		slog.WarnContext(ctx, "Failed to persist harness session ID", "session_id", sess.ID, "agent", a.Name(), "error", err)
 	}
 }
@@ -458,7 +585,7 @@ func harnessInputMessages(sess *session.Session, harnessSessionID string) []chat
 // resume turns where the harness already holds the preceding context.
 func latestUserTurn(sess *session.Session) []chat.Message {
 	for _, item := range slices.Backward(sess.MessagesSnapshot()) {
-		if item.Message != nil && !item.Message.Implicit && item.Message.Message.Role == chat.MessageRoleUser {
+		if item.Message != nil && !item.Message.Implicit && !item.Message.Pending && item.Message.Message.Role == chat.MessageRoleUser {
 			return []chat.Message{item.Message.Message}
 		}
 	}
@@ -466,7 +593,10 @@ func latestUserTurn(sess *session.Session) []chat.Message {
 }
 
 // freshHarnessMessages collects the full delegated context for a new harness
-// session: all system and user messages (including implicit ones) in order.
+// session: all system and user messages (including implicit ones) in order,
+// plus prior assistant replies so a harness that takes over after an agent
+// switch or a fork sees the conversation it joins. Pending and display-only
+// entries are not provider input and are skipped.
 // Returns nil when the session contains no meaningful content — i.e. only an
 // implicit filler with no system/task message and no real user text — so the
 // empty-prompt guard in runHarnessAgent can still catch that degenerate case.
@@ -477,8 +607,15 @@ func freshHarnessMessages(sess *session.Session) []chat.Message {
 		if item.Message == nil {
 			continue
 		}
+		if item.Message.Pending || item.Message.DisplayOnly {
+			continue
+		}
 		msg := item.Message.Message
 		switch msg.Role {
+		case chat.MessageRoleAssistant:
+			if strings.TrimSpace(msg.Content) != "" {
+				msgs = append(msgs, chat.Message{Role: msg.Role, Content: msg.Content})
+			}
 		case chat.MessageRoleSystem:
 			msgs = append(msgs, msg)
 			hasMeaningful = true
@@ -495,14 +632,64 @@ func freshHarnessMessages(sess *session.Session) []chat.Message {
 	return msgs
 }
 
-// harnessPrompt concatenates the content of all supplied messages (system and
-// user) to form the prompt string sent to the external harness binary.
+// harnessHistoryBudget bounds the replayed conversation seeding a fresh harness session.
+const harnessHistoryBudget = 64 << 10
+
+// harnessPrompt concatenates the content of all supplied messages to form the
+// prompt sent to the external harness. Without assistant replies the messages
+// are joined as-is; with them, the prior conversation is role-labelled and
+// bounded (oldest entries dropped first) ahead of the current request.
 func harnessPrompt(messages []chat.Message) string {
-	var parts []string
-	for _, message := range messages {
-		if content := harnessMessageContent(message); content != "" {
-			parts = append(parts, content)
+	if !slices.ContainsFunc(messages, func(m chat.Message) bool { return m.Role == chat.MessageRoleAssistant }) {
+		var parts []string
+		for _, message := range messages {
+			if content := harnessMessageContent(message); content != "" {
+				parts = append(parts, content)
+			}
 		}
+		return strings.Join(parts, "\n\n")
+	}
+	var instructions, history []string
+	current := ""
+	lastUser := -1
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == chat.MessageRoleUser {
+			lastUser = i
+			break
+		}
+	}
+	for i, message := range messages {
+		content := harnessMessageContent(message)
+		if content == "" {
+			continue
+		}
+		switch {
+		case message.Role == chat.MessageRoleSystem:
+			instructions = append(instructions, content)
+		case i == lastUser:
+			current = content
+		case message.Role == chat.MessageRoleAssistant:
+			history = append(history, "Assistant:\n"+content)
+		default:
+			history = append(history, "User:\n"+content)
+		}
+	}
+	size, keep := 0, len(history)
+	for keep > 0 && size+len(history[keep-1]) <= harnessHistoryBudget {
+		size += len(history[keep-1])
+		keep--
+	}
+	parts := instructions
+	if keep < len(history) {
+		transcript := history[keep:]
+		header := "Conversation so far:"
+		if keep > 0 {
+			header = "Conversation so far (earlier messages omitted):"
+		}
+		parts = append(parts, header+"\n\n"+strings.Join(transcript, "\n\n"))
+	}
+	if current != "" {
+		parts = append(parts, "Current request:\n"+current)
 	}
 	return strings.Join(parts, "\n\n")
 }

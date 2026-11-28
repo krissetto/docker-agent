@@ -72,23 +72,24 @@ type App struct {
 	commandMetadata commandMetadata
 	ctx             func() context.Context
 
-	stateMu                sync.RWMutex // guards currentState, published as one coherent immutable tuple
-	currentState           sessionState
-	runtime                Services
-	sessions               runtime.SessionRuntime
-	firstMessage           *string
-	firstMessageAttach     string
-	queuedMessages         []string
-	events                 chan any
-	throttleDuration       time.Duration
-	cancel                 context.CancelFunc
-	currentAgentModel      string      // Tracks the current agent's model ID from AgentInfoEvent
-	exitAfterFirstResponse bool        // Exit TUI after first assistant response completes
-	readOnly               bool        // When true, no new messages can be sent to the LLM
-	titleGenerating        atomic.Bool // True when title generation is in progress
-	titleEnabled           bool
-	titleGen               *sessiontitle.Generator     // Title generator for local runtime (nil for remote)
-	snapshotController     builtins.SnapshotController // Drives /undo, /snapshots, /reset; nil for runtimes that don't capture snapshots
+	stateMu                    sync.RWMutex // guards currentState, published as one coherent immutable tuple
+	currentState               sessionState
+	runtime                    Services
+	sessions                   runtime.SessionRuntime
+	firstMessage               *string
+	firstMessageAttach         string
+	queuedMessages             []string
+	events                     chan any
+	throttleDuration           time.Duration
+	cancel                     context.CancelFunc
+	currentAgentModel          string      // Tracks the current agent's model ID from AgentInfoEvent
+	exitAfterFirstResponse     bool        // Exit TUI after first assistant response completes
+	readOnly                   bool        // When true, no new messages can be sent to the LLM
+	descendantInteractiveRoute bool        // When true on a root interactive view, forwards descendant interactive prompts
+	titleGenerating            atomic.Bool // True when title generation is in progress
+	titleEnabled               bool
+	titleGen                   *sessiontitle.Generator     // Title generator for local runtime (nil for remote)
+	snapshotController         builtins.SnapshotController // Drives /undo, /snapshots, /reset; nil for runtimes that don't capture snapshots
 
 	// descendantSeedBudget bounds each descendant-usage seeding call; zero selects
 	// defaultDescendantSeedTimeout.
@@ -195,6 +196,25 @@ func WithReadOnly() Opt {
 	}
 }
 
+// WithDescendantInteractiveRoute opts a root interactive App into forwarding
+// descendant interactive prompts (tool confirmations, elicitations, max-iterations)
+// and their resolutions onto the root view bus.
+func WithDescendantInteractiveRoute() Opt {
+	return func(a *App) {
+		a.descendantInteractiveRoute = true
+	}
+}
+
+func (a *App) hasDescendantInteractiveRoute() bool {
+	if !a.descendantInteractiveRoute || a.readOnly || a.attachedSubagent != nil {
+		return false
+	}
+	if sess := a.Session(); sess != nil && sess.ParentID != "" {
+		return false
+	}
+	return true
+}
+
 // WithSnapshotController plumbs in the [builtins.SnapshotController]
 // the App uses to drive /undo, /snapshots, /reset. Pass the same
 // controller to the runtime via runtime.WithAutoInjector so the
@@ -267,6 +287,9 @@ func NewResolvedFromTemplate(ctx context.Context, sessions runtime.SessionRuntim
 	}
 	if template.readOnly {
 		options = append(options, WithReadOnly())
+	}
+	if template.descendantInteractiveRoute {
+		options = append(options, WithDescendantInteractiveRoute())
 	}
 	if template.exitAfterFirstResponse {
 		options = append(options, WithExitAfterFirstResponse())

@@ -279,6 +279,7 @@ type watchedSession struct {
 	known                   bool
 	seen                    bool // events applied before this session's snapshot arrived
 	interactions            map[string]runtime.InteractionKind
+	forwarded               map[string]bool
 	resolved                map[string]bool
 	seeded                  bool
 	seedKey                 seedKey
@@ -298,7 +299,7 @@ func newTreeWatch(rootSessionID string) *treeWatch {
 func (w *treeWatch) session(id string) *watchedSession {
 	s := w.sessions[id]
 	if s == nil {
-		s = &watchedSession{interactions: map[string]runtime.InteractionKind{}, resolved: map[string]bool{}}
+		s = &watchedSession{interactions: map[string]runtime.InteractionKind{}, forwarded: map[string]bool{}, resolved: map[string]bool{}}
 		w.sessions[id] = s
 	}
 	return s
@@ -312,7 +313,9 @@ func (w *treeWatch) reset(snapshots []runtime.SessionSnapshot) {
 	previous := w.sessions
 	w.sessions = map[string]*watchedSession{}
 	for id, s := range previous {
-		w.session(id).resolved = s.resolved
+		ws := w.session(id)
+		ws.resolved = s.resolved
+		ws.forwarded = s.forwarded
 	}
 	for _, snapshot := range snapshots {
 		w.addLocked(snapshot)
@@ -664,7 +667,7 @@ func (a *App) startSubagentTreeWatch(ctx context.Context, handle runtime.Session
 	go func() {
 		attempt, rebaselines := 0, 0
 		for ctx.Err() == nil {
-			observation, err := handle.Observe(ctx, runtime.ObserveOptions{Tree: true, OrderedTree: true})
+			observation, err := handle.Observe(ctx, runtime.ObserveOptions{Tree: true, OrderedTree: true, TreeInteractions: a.hasDescendantInteractiveRoute()})
 			if err == nil && observation.SessionsAdded == nil && observation.TreeUpdates == nil {
 				// A single-session observer cannot represent descendants.
 				if observation.Cancel != nil {
@@ -755,9 +758,9 @@ func (a *App) descendantSeedLimit() time.Duration {
 // topology the live runtime tree already publishes. A closed observation is
 // re-established at most maxTreeRebaselines times, without any timer.
 func (a *App) watchDescendantUsage(ctx context.Context, handle runtime.SessionHandle, rootSessionID string, epoch uint64) {
-	watch := &treeWatch{rootSessionID: rootSessionID, sessions: map[string]*watchedSession{}}
+	watch := newTreeWatch(rootSessionID)
 	for attempt := 0; ctx.Err() == nil; attempt++ {
-		observation, err := handle.Observe(ctx, runtime.ObserveOptions{Tree: true, OrderedTree: true})
+		observation, err := handle.Observe(ctx, runtime.ObserveOptions{Tree: true, OrderedTree: true, TreeInteractions: a.hasDescendantInteractiveRoute()})
 		if err != nil {
 			if !retryTreeObservation(err) || attempt >= maxTreeRebaselines {
 				return
@@ -777,9 +780,16 @@ func (a *App) watchDescendantUsage(ctx context.Context, handle runtime.SessionHa
 // consumeDescendantUsage is the topology-free counterpart of consumeTreeObservation:
 // it seeds added descendants and forwards usage and shared-plan changes.
 func (a *App) consumeDescendantUsage(ctx context.Context, watch *treeWatch, observation runtime.Observation, epoch uint64) {
+	interactiveRoute := a.hasDescendantInteractiveRoute()
 	a.seedDescendantUsages(ctx, watch, observation.Initial, epoch)
+	if interactiveRoute {
+		a.seedDescendantInteractions(ctx, watch, observation.Initial, epoch)
+	}
 	for _, envelope := range observation.Replay {
 		a.forwardDescendantUsage(ctx, watch, envelope, epoch)
+		if interactiveRoute {
+			a.forwardDescendantInteraction(ctx, watch, envelope, epoch)
+		}
 	}
 	added, events, errs := observation.SessionsAdded, observation.Events, observation.Errors
 	updates := observation.TreeUpdates
@@ -793,26 +803,43 @@ func (a *App) consumeDescendantUsage(ctx context.Context, watch *treeWatch, obse
 				continue
 			}
 			if update.Snapshot != nil {
-				a.seedDescendantUsages(ctx, watch, []runtime.SessionSnapshot{*update.Snapshot}, epoch)
+				snapshots := []runtime.SessionSnapshot{*update.Snapshot}
+				a.seedDescendantUsages(ctx, watch, snapshots, epoch)
+				if interactiveRoute {
+					a.seedDescendantInteractions(ctx, watch, snapshots, epoch)
+				}
 			}
 			for _, envelope := range update.Replay {
 				a.forwardDescendantUsage(ctx, watch, envelope, epoch)
+				if interactiveRoute {
+					a.forwardDescendantInteraction(ctx, watch, envelope, epoch)
+				}
 			}
 			if update.Event != nil {
 				a.forwardDescendantUsage(ctx, watch, *update.Event, epoch)
+				if interactiveRoute {
+					a.forwardDescendantInteraction(ctx, watch, *update.Event, epoch)
+				}
 			}
 		case snapshot, ok := <-added:
 			if !ok {
 				added = nil
 				continue
 			}
-			a.seedDescendantUsages(ctx, watch, []runtime.SessionSnapshot{snapshot}, epoch)
+			snapshots := []runtime.SessionSnapshot{snapshot}
+			a.seedDescendantUsages(ctx, watch, snapshots, epoch)
+			if interactiveRoute {
+				a.seedDescendantInteractions(ctx, watch, snapshots, epoch)
+			}
 		case envelope, ok := <-events:
 			if !ok {
 				events = nil
 				continue
 			}
 			a.forwardDescendantUsage(ctx, watch, envelope, epoch)
+			if interactiveRoute {
+				a.forwardDescendantInteraction(ctx, watch, envelope, epoch)
+			}
 		case _, ok := <-errs:
 			if !ok {
 				errs = nil
@@ -945,19 +972,113 @@ func (a *App) forwardDescendantPlanChange(ctx context.Context, watch *treeWatch,
 	a.sendEvent(ctx, change)
 }
 
+func (w *treeWatch) claimInteractionForward(sessionID, interactionID string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	s := w.session(sessionID)
+	if s.resolved[interactionID] || s.forwarded[interactionID] {
+		return false
+	}
+	s.forwarded[interactionID] = true
+	return true
+}
+
+func (w *treeWatch) markInteractionResolved(sessionID, interactionID string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	s := w.session(sessionID)
+	wasForwarded := s.forwarded[interactionID]
+	s.resolved[interactionID] = true
+	delete(s.forwarded, interactionID)
+	return wasForwarded
+}
+
+func isACPConfirmationEvent(e *runtime.ToolCallConfirmationEvent) bool {
+	if e == nil {
+		return false
+	}
+	return e.Metadata["acp_approval_only"] == "true" || e.ToolDefinition.Metadata["acp_approval_only"] == "true" || strings.HasPrefix(e.ToolCall.Function.Name, "acp.")
+}
+
+func (a *App) seedDescendantInteractions(ctx context.Context, watch *treeWatch, snapshots []runtime.SessionSnapshot, epoch uint64) {
+	for _, snapshot := range snapshots {
+		sessID := snapshot.Status.SessionID
+		if sessID == "" && snapshot.Session != nil {
+			sessID = snapshot.Session.ID
+		}
+		if sessID == "" || sessID == watch.rootSessionID {
+			continue
+		}
+		for _, interaction := range snapshot.Interactions {
+			if interaction.Event == nil {
+				continue
+			}
+			a.forwardDescendantInteraction(ctx, watch, runtime.SessionEvent{
+				SessionID:     sessID,
+				InteractionID: interaction.InteractionID,
+				Event:         interaction.Event,
+			}, epoch)
+		}
+	}
+}
+
+func (a *App) forwardDescendantInteraction(ctx context.Context, watch *treeWatch, envelope runtime.SessionEvent, epoch uint64) {
+	if envelope.Gap || envelope.SessionID == "" || envelope.SessionID == watch.rootSessionID || epoch != a.bridgeEpoch.Load() || !a.hasDescendantInteractiveRoute() {
+		return
+	}
+	switch e := envelope.Event.(type) {
+	case *runtime.ToolCallConfirmationEvent:
+		if !isACPConfirmationEvent(e) {
+			return
+		}
+		key := InteractionIdentity(e)
+		if key.SessionID == "" {
+			key.SessionID = envelope.SessionID
+		}
+		if key.InteractionID == "" {
+			key.InteractionID = envelope.InteractionID
+		}
+		if key.SessionID == "" || key.SessionID == watch.rootSessionID || key.InteractionID == "" {
+			return
+		}
+		if !watch.claimInteractionForward(key.SessionID, key.InteractionID) {
+			return
+		}
+		a.sendEvent(ctx, e)
+	case *runtime.InteractionResolvedEvent:
+		sessID := e.SessionID
+		if sessID == "" {
+			sessID = envelope.SessionID
+		}
+		if sessID == "" || sessID == watch.rootSessionID || e.InteractionID == "" {
+			return
+		}
+		if watch.markInteractionResolved(sessID, e.InteractionID) {
+			a.sendEvent(ctx, e)
+		}
+	}
+}
+
 const maxTreeRebaselines = 8
 
 // consumeTreeObservation projects one tree observation until it ends. With
 // rebaseline set, it ends early (unplaced=true) when its baseline holds a
 // descendant without a topology edge yet.
 func (a *App) consumeTreeObservation(ctx context.Context, watch *treeWatch, observation runtime.Observation, epoch uint64, rebaseline bool) (progress, unplaced bool) {
+	interactiveRoute := a.hasDescendantInteractiveRoute()
 	watch.reset(observation.Initial)
 	a.seedDescendantUsages(ctx, watch, observation.Initial, epoch)
+	if interactiveRoute {
+		a.seedDescendantInteractions(ctx, watch, observation.Initial, epoch)
+	}
 	if watch.observedDescendants() {
 		a.emitSubagentTreeView(ctx, epoch)
 	}
 	apply := func(envelope runtime.SessionEvent) {
 		a.forwardDescendantUsage(ctx, watch, envelope, epoch)
+		if interactiveRoute {
+			a.forwardDescendantInteraction(ctx, watch, envelope, epoch)
+		}
 		if !envelope.Gap && watch.apply(envelope) {
 			a.emitSubagentTreeView(ctx, epoch)
 		}
@@ -983,6 +1104,9 @@ func (a *App) consumeTreeObservation(ctx context.Context, watch *treeWatch, obse
 			if update.Snapshot != nil {
 				watch.add(*update.Snapshot)
 				a.seedDescendantUsages(ctx, watch, []runtime.SessionSnapshot{*update.Snapshot}, epoch)
+				if interactiveRoute {
+					a.seedDescendantInteractions(ctx, watch, []runtime.SessionSnapshot{*update.Snapshot}, epoch)
+				}
 				for _, seed := range update.Replay {
 					apply(seed)
 				}
@@ -998,6 +1122,9 @@ func (a *App) consumeTreeObservation(ctx context.Context, watch *treeWatch, obse
 			progress = true
 			watch.add(snapshot)
 			a.seedDescendantUsages(ctx, watch, []runtime.SessionSnapshot{snapshot}, epoch)
+			if interactiveRoute {
+				a.seedDescendantInteractions(ctx, watch, []runtime.SessionSnapshot{snapshot}, epoch)
+			}
 			a.emitSubagentTreeView(ctx, epoch)
 		case envelope, ok := <-events:
 			if !ok {

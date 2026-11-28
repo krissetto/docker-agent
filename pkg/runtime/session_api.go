@@ -709,6 +709,8 @@ type ObserveOptions struct {
 	OrderedTree bool
 	// TreeMetadata keeps the topology and live events but omits transcript bodies from tree baselines.
 	TreeMetadata bool
+	// TreeInteractions opts metadata tree baselines into pending interaction snapshots for descendant routing.
+	TreeInteractions bool
 	// BackgroundOutputInterest seeds the observation's live background-output
 	// interest (session ID → process IDs) atomically with registration.
 	BackgroundOutputInterest map[string][]string

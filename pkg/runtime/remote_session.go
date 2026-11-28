@@ -946,6 +946,9 @@ func (c *Client) attachSessionProjection(ctx context.Context, id string, options
 	if options.Tree {
 		q := u.Query()
 		q.Set("tree", "true")
+		if options.TreeInteractions {
+			q.Set("tree_interactions", "true")
+		}
 		u.RawQuery = q.Encode()
 	}
 	if options.Since != nil {

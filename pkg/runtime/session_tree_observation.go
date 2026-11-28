@@ -74,7 +74,7 @@ func (h *sessionHandle) observeTreeWith(ctx context.Context, options ObserveOpti
 		if _, exists := observations[sessionID]; exists || stopped[sessionID] {
 			return nil
 		}
-		observation, err := observe(obsCtx, sessionID, ObserveOptions{Buffer: buffer, TreeMetadata: options.TreeMetadata, BackgroundOutputInterest: options.BackgroundOutputInterest})
+		observation, err := observe(obsCtx, sessionID, ObserveOptions{Buffer: buffer, TreeMetadata: options.TreeMetadata, TreeInteractions: options.TreeInteractions, BackgroundOutputInterest: options.BackgroundOutputInterest})
 		var primary SessionSnapshot
 		live := err == nil
 		if live {
@@ -180,7 +180,14 @@ func (h *sessionHandle) observeTreeWith(ctx context.Context, options ObserveOpti
 		}(sessionID)
 		return nil
 	}
+	var releaseInteractiveRoute func()
+	if options.TreeInteractions {
+		releaseInteractiveRoute = h.runtime.acquireInteractiveRoute(h.sessionID)
+	}
 	cleanup := func() {
+		if releaseInteractiveRoute != nil {
+			releaseInteractiveRoute()
+		}
 		cancelCtx()
 		cancelTopology()
 		for _, observation := range observations {
@@ -201,6 +208,9 @@ func (h *sessionHandle) observeTreeWith(ctx context.Context, options ObserveOpti
 	}
 
 	go func() {
+		if releaseInteractiveRoute != nil {
+			defer releaseInteractiveRoute()
+		}
 		if events != nil {
 			defer close(events)
 		}

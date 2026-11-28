@@ -103,6 +103,7 @@ func NewClient(baseURL string, opts ...ClientOption) (*Client, error) {
 			"shell":                         func() Event { return &ShellOutputEvent{} },
 			"session_title":                 func() Event { return &SessionTitleEvent{} },
 			"plan_changed":                  func() Event { return &PlanChangedEvent{} },
+			"harness_plan":                  func() Event { return &HarnessPlanEvent{} },
 			"todos_changed":                 func() Event { return &TodosChangedEvent{} },
 			"session_summary":               func() Event { return &SessionSummaryEvent{} },
 			"session_compaction":            func() Event { return &SessionCompactionEvent{} },

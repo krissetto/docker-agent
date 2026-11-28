@@ -103,6 +103,7 @@ type LocalRuntime struct {
 	managedOAuth              bool
 	unmanagedOAuthRedirectURI string
 	nonInteractive            bool
+	interactiveRoutes         interactiveRouteTracker
 	startupToolsMu            sync.Mutex
 	startupTools              map[string]*startupToolSeed
 	startupToolsCtx           context.Context //nolint:containedctx // lifecycle root intentionally owned and cancelled by this long-lived component

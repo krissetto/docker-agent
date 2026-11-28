@@ -1414,7 +1414,7 @@ func (h *sessionHandle) Observe(ctx context.Context, options ObserveOptions) (Ob
 	var observed driverObservation
 	var projection string
 	if options.TreeMetadata {
-		observed = h.driver.observeMetadata(buffer, interest)
+		observed = h.driver.observeMetadata(buffer, interest, options.TreeInteractions)
 		projection = "metadata"
 	} else {
 		if err := h.driver.ensureHistory(ctx); err != nil {

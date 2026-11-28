@@ -57,6 +57,60 @@ type Gate struct {
 	Mu *sync.Mutex
 }
 
+// ApprovalOutcome reports the resolution of an approval-only gate check.
+type ApprovalOutcome int
+
+const (
+	ApprovalAllowOnce ApprovalOutcome = iota
+	ApprovalRejectOnce
+	ApprovalCanceled
+)
+
+// AuthorizeCall evaluates the full approval pipeline (guards, permission rules,
+// safety mode, hooks, and interactive confirmation) without executing or
+// recording a tool call or persisting lasting session/tool grants.
+func (g *Gate) AuthorizeCall(ctx context.Context, tc tools.ToolCall, tool tools.Tool) (ApprovalOutcome, error) {
+	if ctx.Err() != nil {
+		return ApprovalCanceled, ctx.Err()
+	}
+	d := &Dispatcher{
+		Hooks:                   g.Hooks,
+		Resume:                  g.Resume,
+		ResumeFor:               g.ResumeFor,
+		RequireResponseIdentity: g.RequireResponseIdentity,
+		Permissions:             g.Permissions,
+		confirmationMu:          g.Mu,
+	}
+	c := &call{
+		d:                d,
+		sess:             g.Sess,
+		em:               g.Emitter,
+		a:                g.Agent,
+		tc:               tc,
+		tool:             tool,
+		available:        true,
+		outOfBand:        true,
+		approveOnly:      true,
+		requiredApproval: requiredApproval(ctx),
+	}
+
+	approved := false
+	outcome := c.approveAndRun(ctx, func() CallOutcome {
+		approved = true
+		return CallOutcome{}
+	})
+	if approved {
+		return ApprovalAllowOnce, nil
+	}
+	if outcome.Canceled || ctx.Err() != nil {
+		return ApprovalCanceled, ctx.Err()
+	}
+	if c.registrationErr != nil {
+		return ApprovalRejectOnce, c.registrationErr
+	}
+	return ApprovalRejectOnce, nil
+}
+
 // ConfirmAndRun implements the [tools.Runtime] side of the gate.
 func (g *Gate) ConfirmAndRun(ctx context.Context, run tools.ConfirmedRun, exec func(context.Context, tools.ConfirmedRun) (string, error)) (string, error) {
 	tc, tool, err := syntheticCall(run)

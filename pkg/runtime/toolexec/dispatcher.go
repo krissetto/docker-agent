@@ -365,14 +365,16 @@ type call struct {
 	em   Emitter
 	a    *agent.Agent
 
-	tc        tools.ToolCall // mutable: pre_tool_use hooks may rewrite arguments
-	tool      tools.Tool     // tool.Name is always set; other fields zero when !available
-	available bool           // false when the tool wasn't in the agent's toolset
-	outOfBand bool           // true for nested actions not recorded in the model conversation
-	started   bool           // whether an out-of-band ToolCall event was emitted
-	prompted  bool           // whether an out-of-band confirmation was emitted
-	lastError string         // latest synthesized error response
-	result    *tools.ToolCallResult
+	tc              tools.ToolCall // mutable: pre_tool_use hooks may rewrite arguments
+	tool            tools.Tool     // tool.Name is always set; other fields zero when !available
+	available       bool           // false when the tool wasn't in the agent's toolset
+	outOfBand       bool           // true for nested actions not recorded in the model conversation
+	approveOnly     bool           // true for approval-only gates (no tool result emission, no lasting grants)
+	started         bool           // whether an out-of-band ToolCall event was emitted
+	prompted        bool           // whether an out-of-band confirmation was emitted
+	lastError       string         // latest synthesized error response
+	registrationErr error          // confirmation registration error, if any
+	result          *tools.ToolCallResult
 
 	// pre_tool_use preempt-yolo lane result cache. The first
 	// consultPreToolUsePreYolo call dispatches EventPreToolUsePreYolo
@@ -400,6 +402,9 @@ type call struct {
 // tools via the pattern classifier, everything else via MCP
 // annotation hints. Cached after the first call.
 func (c *call) safetyLabel() safety.Label {
+	if c.approveOnly {
+		return safety.Label{Class: safety.ClassUnknown}
+	}
 	if c.labelComputed {
 		return c.label
 	}
@@ -487,8 +492,10 @@ func (c *call) run(ctx context.Context) CallOutcome {
 // permission rules / safety mode → legacy approval hooks → user confirmation.
 // Approval hooks only run when the safety mode asks, not on auto-approved calls.
 func (c *call) approveAndRun(ctx context.Context, runTool func() CallOutcome) CallOutcome {
-	if outcome, handled := c.transformToolInput(ctx); handled {
-		return outcome
+	if !c.approveOnly {
+		if outcome, handled := c.transformToolInput(ctx); handled {
+			return outcome
+		}
 	}
 	if outcome, handled := c.runToolGuards(ctx, runTool); handled {
 		return outcome
@@ -694,6 +701,11 @@ func (c *call) consultPreToolUseHook(ctx context.Context, runTool func() CallOut
 		return CallOutcome{}, false
 	}
 
+	if c.approveOnly && result.ModifiedInput != nil {
+		c.blockToolHook(ctx, hooks.EventPreToolUse, ApprovalSourcePreToolUseHookDeny, "out-of-band approval cannot approve rewritten tool input")
+		return CallOutcome{}, true
+	}
+
 	// Apply UpdatedInput first so subsequent paths see the rewritten args.
 	changed, err := c.applyHookModifiedInput(result)
 	if err != nil {
@@ -872,12 +884,23 @@ func (c *call) askUser(ctx context.Context, runTool func() CallOutcome) CallOutc
 	}
 
 	// ResumeRequest has no tool-call ID, so only one confirmation can be
-	// visible and waiting on the shared channel at a time.
-	confirmationMu := c.confirmationMutex()
-	confirmationMu.Lock()
+	// visible and waiting on the shared channel at a time. When an approval-only
+	// gate uses atomic correlated registration without a shared mutex, concurrent
+	// permission requests do not block one another.
+	_, hasRegistrar := c.em.(ConfirmationRegistrar)
+	var confirmationMu *sync.Mutex
+	if !c.approveOnly || c.d.confirmationMu != nil || !c.d.RequireResponseIdentity || !hasRegistrar {
+		confirmationMu = c.confirmationMutex()
+		confirmationMu.Lock()
+	}
+	unlockConfirmation := func() {
+		if confirmationMu != nil {
+			confirmationMu.Unlock()
+		}
+	}
 
 	if ctx.Err() != nil {
-		confirmationMu.Unlock()
+		unlockConfirmation()
 		slog.DebugContext(ctx, "Context cancelled before confirmation", "tool", c.tc.Function.Name, "session_id", c.sess.ID)
 		c.notifyApproval(ctx, ApprovalDecisionCanceled, ApprovalSourceContextCanceled)
 		c.errorResponse(ctx, c.cancellationMessage(ctx))
@@ -885,7 +908,7 @@ func (c *call) askUser(ctx context.Context, runTool func() CallOutcome) CallOutc
 	}
 
 	if decision, ok := c.autoApprovalAfterConfirmationWait(); ok {
-		confirmationMu.Unlock()
+		unlockConfirmation()
 		c.logAllow(decision)
 		c.notifyApproval(ctx, ApprovalDecisionAllow, allowSourceForDecision(decision))
 		return runTool()
@@ -897,7 +920,8 @@ func (c *call) askUser(ctx context.Context, runTool func() CallOutcome) CallOutc
 		var err error
 		requestID, err = correlated.ConfirmationID()
 		if err != nil {
-			confirmationMu.Unlock()
+			unlockConfirmation()
+			c.registrationErr = err
 			c.errorResponse(ctx, err.Error())
 			return CallOutcome{}
 		}
@@ -912,7 +936,8 @@ func (c *call) askUser(ctx context.Context, runTool func() CallOutcome) CallOutc
 			resume, err = c.d.ResumeFor(ctx, c.sess, requestID)
 		}
 		if err != nil {
-			confirmationMu.Unlock()
+			unlockConfirmation()
+			c.registrationErr = err
 			c.errorResponse(ctx, err.Error())
 			return CallOutcome{}
 		}
@@ -937,10 +962,10 @@ func (c *call) askUser(ctx context.Context, runTool func() CallOutcome) CallOutc
 			if c.d.RequireResponseIdentity && (req.SessionID != c.sess.ID || req.RequestID != requestID) {
 				continue
 			}
-			confirmationMu.Unlock()
+			unlockConfirmation()
 			return c.handleResume(ctx, req, runTool)
 		case <-ctx.Done():
-			confirmationMu.Unlock()
+			unlockConfirmation()
 			slog.DebugContext(ctx, "Context cancelled while waiting for resume", "tool", c.tc.Function.Name, "session_id", c.sess.ID)
 			c.notifyApproval(ctx, ApprovalDecisionCanceled, ApprovalSourceContextCanceled)
 			c.errorResponse(ctx, c.cancellationMessage(ctx))
@@ -1029,7 +1054,7 @@ func (c *call) confirmationMetadata(permissionMeta map[string]string) map[string
 func (c *call) handleResume(ctx context.Context, req ResumeRequest, runTool func() CallOutcome) CallOutcome {
 	// A turn-local constraint never grants lasting session/tool authority,
 	// even if another observer submits an "always" response to the prompt.
-	if c.requiredApproval {
+	if c.requiredApproval || c.approveOnly {
 		switch NormalizeResumeType(req.Type) {
 		case ResumeTypeApproveBalanced, ResumeTypeApproveAutonomous, ResumeTypeApproveTool:
 			req.Type = ResumeTypeApprove
@@ -1402,6 +1427,10 @@ func (c *call) startOutOfBand() {
 // messages that quote tool input) sees the same payload the runtime
 // would otherwise emit and persist.
 func (c *call) errorResponse(ctx context.Context, errorMsg string) {
+	if c.approveOnly {
+		c.lastError = errorMsg
+		return
+	}
 	errorMsg = c.applyToolResponseTransform(ctx, errorMsg, true)
 	c.lastError = errorMsg
 	if c.outOfBand {

@@ -121,6 +121,7 @@ func (d *sessionDriver) applyStopLocked() {
 	d.deferredCompletionReportTurnID = ""
 	d.pending = nil
 	d.stopped = true
+	d.stopHarnessSessionsLocked()
 	if request.withdraw.Swap(false) {
 		d.durableStopRequested = true
 		d.explicitStopped = true

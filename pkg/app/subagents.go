@@ -111,7 +111,7 @@ func (a *App) startSessionEventBridge(ctx context.Context) bool {
 		a.sendEvent(ctx, runtime.Error(err.Error()))
 		return false
 	}
-	if a.SelectedSessionHistory() {
+	if a.SelectedSessionHistory() && !a.hasDescendantInteractiveRoute() {
 		a.startTreeWatch = sync.OnceFunc(func() { a.startSubagentTreeWatch(bridgeCtx, session, sess.ID, epoch) })
 	} else {
 		a.startSubagentTreeWatch(bridgeCtx, session, sess.ID, epoch)

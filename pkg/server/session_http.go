@@ -778,7 +778,8 @@ func (s *Server) sessionEventStream(c echo.Context) error {
 	if projectionErr != nil {
 		return sessionRequestError(projectionErr.Error())
 	}
-	options := runtime.ObserveOptions{Since: since, SinceEpoch: sinceEpoch, Tree: tree, OrderedTree: tree, TreeMetadata: projection == api.SessionViewMetadataProjection}
+	treeInteractions := tree && c.QueryParam("tree_interactions") == "true"
+	options := runtime.ObserveOptions{Since: since, SinceEpoch: sinceEpoch, Tree: tree, OrderedTree: tree, TreeMetadata: projection == api.SessionViewMetadataProjection, TreeInteractions: treeInteractions}
 	if projection == "tail" {
 		if tree || since != nil {
 			return sessionRequestError("tail projection requires an initial non-tree observation")

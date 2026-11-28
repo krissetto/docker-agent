@@ -504,6 +504,7 @@ func (r *LocalRuntime) commitSessionAttribute(ctx context.Context, scratch *sess
 func (d *sessionDriver) closeOwner() {
 	d.ownerClose.Do(func() { close(d.ownerStop) })
 	<-d.ownerDone
+	d.closeHarnessSessions()
 	d.mu.Lock()
 	pinned, running := d.teamEnvironment, d.runEnvironment
 	d.teamEnvironment, d.runEnvironment = nil, nil
@@ -589,6 +590,28 @@ func (d *sessionDriver) registerResumeInteraction(ctx context.Context, id string
 	})
 	d.refreshAttention()
 	return channel, err
+}
+
+func (d *sessionDriver) abandonConfirmation(ctx context.Context, id string, ch <-chan ResumeRequest) {
+	if d == nil || id == "" || ch == nil {
+		return
+	}
+	_ = d.ownerCall(context.WithoutCancel(ctx), func() error {
+		interaction, ok := d.interactions[id]
+		if !ok || interaction.resume != ch {
+			return nil
+		}
+		delete(d.interactions, id)
+		d.closeTurnWaitLocked(id)
+		d.events.Publish(d.sessionIDLocked(), &InteractionResolvedEvent{
+			Type:          "interaction_resolved",
+			SessionID:     d.sessionIDLocked(),
+			InteractionID: id,
+			Reason:        InteractionCanceled,
+		})
+		return nil
+	})
+	d.refreshAttention()
 }
 
 func (d *sessionDriver) registerResume(ctx context.Context, id string) (<-chan ResumeRequest, error) {

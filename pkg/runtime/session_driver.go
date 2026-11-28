@@ -182,6 +182,7 @@ type sessionDriver struct {
 	modelRef             string
 	modelProviders       []provider.Provider
 	harnessEffort        harnessEffortOverride
+	harnessSessions      harnessSessions // live harness transports this driver owns
 	bindingVersion       uint64
 	pauseCh              chan struct{}
 	pauseGeneration      uint64
@@ -1173,14 +1174,25 @@ func (h *sessionHandle) observeTailBaseline(ctx context.Context, limits SessionH
 	return obs, snapshot, nil
 }
 
-func (d *sessionDriver) observeMetadata(buffer int, interest []string) driverObservation {
+func (d *sessionDriver) observeMetadata(buffer int, interest []string, includeInteractions bool) driverObservation {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.reclaiming || (d.stopped && !d.stoppedView) || d.sess == nil {
 		return driverObservation{}
 	}
 	seed, live, cancel, cursor, done := d.events.SubscribePublic(d.identityID, nil, buffer, interest)
-	return driverObservation{seed: seed, live: live, done: done, cancel: cancel, cursor: cursor, session: d.sess.MetadataSnapshot(), status: d.statusLocked(), position: d.historyPositionLocked(), models: slices.Clone(d.modelProviders), harness: d.harnessEffort, backgroundProcesses: d.backgroundProcessesLocked()}
+	var interactions []InteractionSnapshot
+	if includeInteractions && len(d.interactions) > 0 {
+		interactions = make([]InteractionSnapshot, 0, len(d.interactions))
+		for id, interaction := range d.interactions {
+			snapshot := InteractionSnapshot{SessionID: d.identityID, InteractionID: id, Kind: interaction.kind, Event: interaction.event}
+			if elicitation, ok := interaction.event.(*ElicitationRequestEvent); ok {
+				snapshot.ElicitationID = elicitation.ElicitationID
+			}
+			interactions = append(interactions, snapshot)
+		}
+	}
+	return driverObservation{seed: seed, live: live, done: done, cancel: cancel, cursor: cursor, session: d.sess.MetadataSnapshot(), status: d.statusLocked(), interactions: interactions, position: d.historyPositionLocked(), models: slices.Clone(d.modelProviders), harness: d.harnessEffort, backgroundProcesses: d.backgroundProcessesLocked()}
 }
 
 func (d *sessionDriver) observe(since *uint64, buffer int, interest ...[]string) driverObservation {

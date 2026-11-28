@@ -322,7 +322,7 @@ func (s *Server) canonicalSessionHistory(c echo.Context) error {
 func parseHistoryProjection(c echo.Context, allowCursor, allowStream bool) (string, runtime.SessionHistoryLimits, error) {
 	values := c.QueryParams()
 	for key, vals := range values {
-		if key != "projection" && key != "max_items" && key != "max_bytes" && key != "max_item_bytes" && !(allowCursor && key == "cursor") && !(allowStream && (key == "since" || key == "since_epoch" || key == "tree")) {
+		if key != "projection" && key != "max_items" && key != "max_bytes" && key != "max_item_bytes" && !(allowCursor && key == "cursor") && !(allowStream && (key == "since" || key == "since_epoch" || key == "tree" || key == "tree_interactions")) {
 			return "", runtime.SessionHistoryLimits{}, fmt.Errorf("unknown query parameter %q", key)
 		}
 		if len(vals) > 1 {
