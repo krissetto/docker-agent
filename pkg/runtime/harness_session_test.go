@@ -24,7 +24,7 @@ func TestFreshHarnessPromptSeedsRoleLabelledHistory(t *testing.T) {
 	sess.AddMessage(session.UserMessage("current ask"))
 	sess.AcceptPendingUserMessage("queued for later")
 
-	prompt := harnessPrompt(harnessInputMessages(sess, ""))
+	prompt := acpHarnessPrompt(harnessInputMessages(sess, "", true))
 
 	assert.True(t, strings.HasPrefix(prompt, "You are a coder."))
 	assert.Contains(t, prompt, "User:\nfirst ask")
@@ -33,8 +33,11 @@ func TestFreshHarnessPromptSeedsRoleLabelledHistory(t *testing.T) {
 	assert.NotContains(t, prompt, "display only part")
 	assert.NotContains(t, prompt, "queued for later")
 
+	// Legacy one-shot providers continue to receive just the system/user context.
+	assert.NotContains(t, harnessPrompt(harnessInputMessages(sess, "", false)), "first answer")
+
 	// A resumed conversation only receives the latest promoted user turn.
-	assert.Equal(t, "current ask", harnessPrompt(harnessInputMessages(sess, "ext-1")))
+	assert.Equal(t, "current ask", acpHarnessPrompt(harnessInputMessages(sess, "ext-1", true)))
 }
 
 func TestFreshHarnessPromptBoundsHistory(t *testing.T) {
@@ -46,7 +49,7 @@ func TestFreshHarnessPromptBoundsHistory(t *testing.T) {
 		{Role: chat.MessageRoleAssistant, Content: "newest"},
 		{Role: chat.MessageRoleUser, Content: "now"},
 	}
-	prompt := harnessPrompt(messages)
+	prompt := acpHarnessPrompt(messages)
 	assert.NotContains(t, prompt, "oldest")
 	assert.Contains(t, prompt, "middle")
 	assert.Contains(t, prompt, "earlier messages omitted")

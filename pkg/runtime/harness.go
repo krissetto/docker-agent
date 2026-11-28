@@ -73,7 +73,7 @@ func (r *LocalRuntime) runHarnessAgent(ctx context.Context, sess *session.Sessio
 	// Harnesses accept one user prompt; run lifecycle hooks but do not forward injected instructions.
 	r.executeTurnStartHooks(ctx, sess, a, events)
 	harnessSessionID := sess.AttributesSnapshot()[binding.attribute]
-	messages := harnessInputMessages(sess, harnessSessionID)
+	messages := harnessInputMessages(sess, harnessSessionID, persistent)
 	stop, msg, rewritten := r.executeBeforeLLMCallHooks(ctx, sess, a, modelID, 1, messages)
 	if stop {
 		slog.WarnContext(ctx, "before_llm_call hook signalled run termination",
@@ -96,7 +96,11 @@ func (r *LocalRuntime) runHarnessAgent(ctx context.Context, sess *session.Sessio
 		endReason = turnEndReasonError
 		return endReason
 	}
-	prompt := strings.TrimSpace(harnessPrompt(messages))
+	formatPrompt := harnessPrompt
+	if persistent {
+		formatPrompt = acpHarnessPrompt
+	}
+	prompt := strings.TrimSpace(formatPrompt(messages))
 	if prompt == "" {
 		msg := "cannot run external harness without a user prompt"
 		events.Emit(ErrorWithCodeForSession(sess.ID, ErrorCodeModelError, msg))
@@ -581,18 +585,18 @@ func (r *LocalRuntime) rememberHarnessSessionID(ctx context.Context, sess *sessi
 // On a fresh session (harnessSessionID == "") the full delegated context is
 // included — system/task message plus all user messages — because the harness
 // receives no system prompt of its own and the task can only arrive via prompt.
-func harnessInputMessages(sess *session.Session, harnessSessionID string) []chat.Message {
+func harnessInputMessages(sess *session.Session, harnessSessionID string, acp bool) []chat.Message {
 	if harnessSessionID != "" {
-		return latestUserTurn(sess)
+		return latestUserTurn(sess, acp)
 	}
-	return freshHarnessMessages(sess)
+	return freshHarnessMessages(sess, acp)
 }
 
 // latestUserTurn returns the most recent non-implicit user message, used on
 // resume turns where the harness already holds the preceding context.
-func latestUserTurn(sess *session.Session) []chat.Message {
+func latestUserTurn(sess *session.Session, acp bool) []chat.Message {
 	for _, item := range slices.Backward(sess.MessagesSnapshot()) {
-		if item.Message != nil && !item.Message.Implicit && !item.Message.Pending && item.Message.Message.Role == chat.MessageRoleUser {
+		if item.Message != nil && !item.Message.Implicit && (!acp || !item.Message.Pending) && item.Message.Message.Role == chat.MessageRoleUser {
 			return []chat.Message{item.Message.Message}
 		}
 	}
@@ -607,20 +611,20 @@ func latestUserTurn(sess *session.Session) []chat.Message {
 // Returns nil when the session contains no meaningful content — i.e. only an
 // implicit filler with no system/task message and no real user text — so the
 // empty-prompt guard in runHarnessAgent can still catch that degenerate case.
-func freshHarnessMessages(sess *session.Session) []chat.Message {
+func freshHarnessMessages(sess *session.Session, acp bool) []chat.Message {
 	var msgs []chat.Message
 	hasMeaningful := false
 	for _, item := range sess.MessagesSnapshot() {
 		if item.Message == nil {
 			continue
 		}
-		if item.Message.Pending || item.Message.DisplayOnly {
+		if acp && (item.Message.Pending || item.Message.DisplayOnly) {
 			continue
 		}
 		msg := item.Message.Message
 		switch msg.Role {
 		case chat.MessageRoleAssistant:
-			if strings.TrimSpace(msg.Content) != "" {
+			if acp && strings.TrimSpace(msg.Content) != "" {
 				msgs = append(msgs, chat.Message{Role: msg.Role, Content: msg.Content})
 			}
 		case chat.MessageRoleSystem:
@@ -642,19 +646,20 @@ func freshHarnessMessages(sess *session.Session) []chat.Message {
 // harnessHistoryBudget bounds the replayed conversation seeding a fresh harness session.
 const harnessHistoryBudget = 64 << 10
 
-// harnessPrompt concatenates the content of all supplied messages to form the
-// prompt sent to the external harness. Without assistant replies the messages
-// are joined as-is; with them, the prior conversation is role-labelled and
-// bounded (oldest entries dropped first) ahead of the current request.
 func harnessPrompt(messages []chat.Message) string {
-	if !slices.ContainsFunc(messages, func(m chat.Message) bool { return m.Role == chat.MessageRoleAssistant }) {
-		var parts []string
-		for _, message := range messages {
-			if content := harnessMessageContent(message); content != "" {
-				parts = append(parts, content)
-			}
+	var parts []string
+	for _, message := range messages {
+		if content := harnessMessageContent(message); content != "" {
+			parts = append(parts, content)
 		}
-		return strings.Join(parts, "\n\n")
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// A new ACP session receives bounded conversation context on fork or agent switch.
+func acpHarnessPrompt(messages []chat.Message) string {
+	if !slices.ContainsFunc(messages, func(m chat.Message) bool { return m.Role == chat.MessageRoleAssistant }) {
+		return harnessPrompt(messages)
 	}
 	var instructions, history []string
 	current := ""
