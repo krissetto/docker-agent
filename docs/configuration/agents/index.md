@@ -74,7 +74,7 @@ agents:
       case_sensitive: boolean
       trim_spaces: boolean
       path: string
-    harness: # Optional: delegate to an external coding CLI (Claude Code, Codex, opencode, pi)
+    harness: # Optional: delegate to an external coding CLI or an ACP adapter
       type: string # Required: claude-code | codex | opencode | pi
       model: string # Optional: model override forwarded to the CLI (omit for the CLI's own default)
       effort: string # claude-code only: low | medium | high | xhigh | max (omit for the Claude Code default)
@@ -127,7 +127,7 @@ agents:
 | `hooks`                     | object  | ✗        | Lifecycle hooks for running commands at various points. See [Hooks](../hooks/index.md).                                                                                   |
 | `structured_output`         | object  | ✗        | Constrain agent output to match a JSON schema. See [Structured Output](../structured-output/index.md).                                                                    |
 | `cache`                     | object  | ✗        | Response cache. When the same user question is asked again, the previous answer is replayed verbatim and the model is not called. See [Response Cache](#response-cache) below.                  |
-| `harness`                   | object  | ✗        | Run this agent through an external coding CLI instead of a model. **Note:** Any `toolsets:` defined on the same agent are silently ignored when `harness:` is set — the external CLI brings its own tools. See [Coding Harnesses](../../features/harnesses/index.md). |
+| `harness`                   | object  | ✗        | Run this agent through a legacy coding CLI or a stdio ACP adapter (`type: acp` with `preset` or `command`) instead of a model. **Note:** Any `toolsets:` defined on the same agent are silently ignored when `harness:` is set — the external CLI brings its own tools. See [Coding Harnesses](../../features/harnesses/index.md). |
 
 > [!WARNING]
 > **max_iterations**

@@ -433,13 +433,15 @@ Budgets are installed by the CLI run path and by the HTTP API's native sessions.
 The ACP runtime sets no budget option, and the MCP and A2A packages configure no
 budget.
 
-Harness profiles use `mode: harness`, `tool_execution: harness-reported` and
+Legacy CLI harness profiles use `mode: harness`, `tool_execution: harness-reported` and
 `tool_approval: external`, with the four support flags false. Reported harness
 tools have already run outside docker-agent's approval pipeline. `external`
 means the harness owns approval; docker-agent does not know whether the CLI
 prompts. Harness lifecycle and before-LLM hooks still run, but transient
 prompt-hook context from native hooks is not forwarded into the harness
 conversation.
+
+ACP client harnesses report `tool_approval: acp-request`: Docker Agent applies its policy to requests made by the adapter, not to unreported actions. `team_info.available_agents` can include the display-safe `harness` identity and declared `subagent_targets`; these are presentation hints, not spawn authorization.
 
 An absent profile means **unknown**, not native and not unsupported. Older
 servers send no profile, and model-only `agent_info` updates omit it, so such an

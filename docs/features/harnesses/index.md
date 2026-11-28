@@ -22,7 +22,53 @@ This pattern gives you the best of both worlds:
 >
 > Use a harness when you want a Claude Code / Codex / opencode session to act as a sub-agent inside a larger Docker Agent workflow — for example, an orchestrator that plans work and delegates coding tasks to specialized harness agents.
 
-## Prerequisites
+## ACP: run several coding assistants
+
+Use the built-in team to open a coding assistant without writing a team file:
+
+```console
+$ docker agent run acp-harnesses -a codex
+$ docker agent run --worktree acp-harnesses -a opencode
+```
+
+Inside the TUI, type `/harness` to list the harness-backed agents in **this team**. Choose **New tab** to keep working in parallel, **Switch** to continue the conversation with another agent, or **Spawn child** to delegate to a declared `subagents:` target. The same actions are available by name, for example:
+
+```text
+/harness new opencode /worktrees/tests
+/harness spawn claude-code Add regression tests for the parser.
+/harness switch codex
+```
+
+The optional directory can be an existing worktree. In a remote session it is a path on the **server**. Use `run --worktree` when you want Docker Agent to create a worktree at startup. Select a child in the tree to inspect its conversation, respond to an approval, or stop it.
+
+Install and authenticate the adapter **where Docker Agent executes** (the server for remote sessions). Only the selected agent is started, on its first prompt. Presets resolve local executables, not packages to download:
+
+| Preset | Expected command |
+| --- | --- |
+| `codex` | `codex-acp` |
+| `claude-code` | `claude-agent-acp` |
+| `opencode` | `opencode acp` |
+| `gemini` | `gemini --experimental-acp` |
+
+Adapter releases and packaging vary. If your installed command differs, use `command` and optional literal `args` **instead of** `preset`:
+
+```yaml
+agents:
+  root:
+    description: Local ACP assistant
+    harness:
+      type: acp
+      command: my-coding-agent
+      args: [serve, --stdio]
+```
+
+A command is an executable name on `PATH` or an absolute path. No shell expansion, package installation, or fallback to another driver occurs. Do not put credentials in arguments or config files; use the adapter's own login. The adapter chooses its model; the legacy `model`, `agent`, `effort`, and `thinking` fields do not apply. See [the custom example](https://github.com/docker/docker-agent/blob/main/examples/acp_custom.yaml) and [the native orchestrator with two ACP workers](https://github.com/docker/docker-agent/blob/main/examples/acp_parallel.yaml).
+
+Each ACP agent instance gets a session and subprocess in its session's working directory. Opening a new tab doesn't move or cancel an existing run. Children inherit their parent's workspace, **not** an isolated checkout. For concurrent edits to the same files, launch sessions in separate git worktrees. On reconnect, Docker Agent asks the adapter to resume or load its saved session; if the adapter cannot, start a fresh session. It does not retry a prompt that may already have caused side effects.
+
+ACP text, reasoning, and reported tools use the normal transcript. Docker Agent applies approval policy **when the adapter requests permission**. A tool event by itself is not a permission request. Running an external executable is a trust decision: an ACP agent can operate outside this channel and cwd is not a sandbox. An ordinary approval is single-use; it never selects an adapter’s “always allow” option. Session safety and explicit permission rules apply to ACP permission requests (for example, `acp.codex.edit`). Headless, noninteractive children deny an unresolved request rather than waiting for an absent user. A worktree is not a security boundary. This client does not provide host file or terminal services. Use a compatible adapter that handles its own tools. Likewise, a harness parent does not gain the native `spawn_subagent` tool; use human child creation or a native orchestrator for delegation.
+
+## Legacy CLI prerequisites
 
 The external CLI must be installed and available on `PATH` before starting Docker Agent:
 
@@ -122,10 +168,11 @@ ready-to-run `claude-code-agent.yaml`.
 > Docker Agent runs the CLI non-interactively with its own tools and passes
 > `--dangerously-skip-permissions`: Claude Code edits files and runs commands
 > without asking. Only point a harness agent at a repository you trust, and
-> prefer isolation — `docker agent run --worktree` runs it on an isolated git
-> worktree, keeping its changes off your checkout (a worktree with work, or
-> from a non-interactive run, is kept for inspection per the normal cleanup
-> rules). `docker agent run --sandbox` does not automatically carry the
+> prefer isolation. **The legacy wrappers inherit the Docker Agent process cwd,
+> not the individual session/worktree cwd.** Do not rely on changing tabs,
+> `--worktree`, or a remote workspace selection to isolate these wrappers. Use
+> ACP or launch the legacy process in the intended checkout yourself.
+> `docker agent run --sandbox` does not automatically carry the
 > `claude` CLI or its login into the sandbox, so it cannot isolate the
 > harness unless the sandbox image is separately provisioned and
 > authenticated.
@@ -169,7 +216,7 @@ Harness agents bypass the Docker Agent model pipeline entirely. As a result:
 ## Execution Capabilities
 
 The Agent Inspector and runtime `team_info` roster distinguish native execution
-from harness execution. Harness profiles report tools as `harness-reported` and
+from harness execution. Legacy CLI profiles report tools as `harness-reported` and
 approval ownership as `external`: tool events describe actions performed by the
 CLI, not calls approved by Docker Agent's tool dispatcher. This does not imply
 that the external CLI's own approval prompts are enabled.

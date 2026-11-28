@@ -11,6 +11,8 @@ aliases:
 
 _Expose Docker Agent agents via the Agent Client Protocol for integration with ACP-compatible hosts like VS Code, IDEs, and other developer tools._
 
+This page describes Docker Agent as an ACP **server**. To run an external coding assistant *inside* Docker Agent, see [ACP coding harnesses](../harnesses/index.md#acp-run-several-coding-assistants).
+
 ## Overview
 
 The `docker agent serve acp` command starts an ACP server that communicates over **stdio** (standard input/output). This makes it ideal for integration with editors, IDEs, and other tools that spawn agent processes — the host sends JSON-RPC messages to Docker Agent's stdin and reads responses from stdout.
