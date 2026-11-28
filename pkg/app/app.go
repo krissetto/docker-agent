@@ -196,9 +196,8 @@ func WithReadOnly() Opt {
 	}
 }
 
-// WithDescendantInteractiveRoute opts a root interactive App into forwarding
-// descendant interactive prompts (tool confirmations, elicitations, max-iterations)
-// and their resolutions onto the root view bus.
+// WithDescendantInteractiveRoute allows an interactive root view to answer ACP
+// permission requests from its own descendants.
 func WithDescendantInteractiveRoute() Opt {
 	return func(a *App) {
 		a.descendantInteractiveRoute = true

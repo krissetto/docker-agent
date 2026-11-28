@@ -51,6 +51,13 @@ func (r *LocalRuntime) runHarnessAgent(ctx context.Context, sess *session.Sessio
 	})
 	opener, persistent := useHarnessSessions(cfg, provider)
 	binding := r.harnessBindingFor(ctx, sess, a, cfg)
+	if binding.err != nil {
+		events.Emit(ErrorWithCodeForSession(sess.ID, ErrorCodeModelError, binding.err.Error()))
+		r.notifyError(ctx, a, sess.ID, binding.err.Error())
+		span.RecordError(binding.err)
+		span.SetStatus(codes.Error, "ACP workspace unavailable")
+		return turnEndReasonError
+	}
 
 	modelID := agentModelLabel(ctx, a)
 	events.Emit(AgentInfo(a.Name(), modelID, a.Description(), a.WelcomeMessage()))

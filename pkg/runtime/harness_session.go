@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -227,7 +226,7 @@ func (r *LocalRuntime) acquireHarnessSession(ctx context.Context, sess *session.
 	opened, err := opener.Open(ctx, harness.OpenRequest{WorkingDir: binding.workingDir, ExternalID: externalID})
 	if err != nil {
 		if externalID != "" {
-			return nil, fmt.Errorf("cannot resume harness session %s: %w", externalID, err)
+			return nil, fmt.Errorf("cannot resume harness session; start a fresh session to continue: %w", err)
 		}
 		return nil, fmt.Errorf("cannot start harness session: %w", err)
 	}
@@ -242,19 +241,6 @@ func (r *LocalRuntime) acquireHarnessSession(ctx context.Context, sess *session.
 	return &borrowedHarnessSession{owner: owner, live: live, cold: true}, nil
 }
 
-// harnessWorkingDir is the session's workspace root, falling back to the
-// runtime's and then the process working directory.
-func (r *LocalRuntime) harnessWorkingDir(ctx context.Context, sess *session.Session) string {
-	if dir, err := session.ResolveWorkingDir(ctx, sess, r.sessionLookup()); err == nil && dir != "" {
-		return dir
-	}
-	if r.workingDir != "" {
-		return r.workingDir
-	}
-	dir, _ := os.Getwd()
-	return dir
-}
-
 // harnessBinding is where one agent's harness conversation lives: the durable
 // attribute holding its external ID and, for session transports, the launch
 // fingerprint and working directory of the live transport.
@@ -262,6 +248,7 @@ type harnessBinding struct {
 	attribute   string
 	fingerprint string
 	workingDir  string
+	err         error
 }
 
 // harnessBindingFor keeps legacy CLI harness keys unchanged. ACP keys add a
@@ -271,7 +258,10 @@ func (r *LocalRuntime) harnessBindingFor(ctx context.Context, sess *session.Sess
 	if !cfg.IsACP() {
 		return harnessBinding{attribute: harnessSessionAttributeKey(sess, a)}
 	}
-	dir := r.harnessWorkingDir(ctx, sess)
+	dir, err := session.ResolveWorkingDir(ctx, sess, r.sessionLookup())
+	if err != nil {
+		return harnessBinding{err: fmt.Errorf("ACP requires a session workspace: %w", err)}
+	}
 	launch, _ := json.Marshal(struct {
 		Preset, Command, Dir string
 		Args                 []string
