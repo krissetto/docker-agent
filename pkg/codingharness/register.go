@@ -10,11 +10,14 @@ import (
 )
 
 // Factory builds the runtime driver for a `harness:` configuration using this
-// package's Claude Code, Codex, Pi and OpenCode implementations. Register it
-// with runtime.RegisterHarness(codingharness.Factory); the CLI and
+// package's Claude Code, Codex, Pi, OpenCode and ACP implementations. Register
+// it with runtime.RegisterHarness(codingharness.Factory); the CLI and
 // loaderdefaults.Opts do so, embedders that build teams in code and use
 // harness agents must do it themselves.
 func Factory(cfg *latest.HarnessConfig) (harness.Provider, error) {
+	if cfg != nil && cfg.IsACP() {
+		return newACPProvider(cfg)
+	}
 	p, err := NewProvider(cfg)
 	if err != nil {
 		return nil, err
