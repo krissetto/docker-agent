@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os/exec"
 	"path/filepath"
@@ -194,6 +195,9 @@ func safeACPError(op string, err error) error {
 	}
 	var reqErr *acp.RequestError
 	if errors.As(err, &reqErr) {
+		if reqErr.Code == acp.NewAuthRequired(nil).Code {
+			return fmt.Errorf("%s: authenticate the ACP adapter on the execution host and retry", op)
+		}
 		return fmt.Errorf("%s failed (rpc error code %d)", op, reqErr.Code)
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -791,7 +795,13 @@ func startACPSubprocess(_ context.Context, spec acpCommandSpec, workingDir strin
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
-		return nil, fmt.Errorf("start acp subprocess: %w", err)
+		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
+			if spec.Name != "acp/custom" {
+				return nil, fmt.Errorf("%s: install %s on the execution host or configure a custom harness.command: %w", spec.Name, spec.Command, fs.ErrNotExist)
+			}
+			return nil, fmt.Errorf("ACP executable not found; install the adapter or check harness.command on the execution host: %w", fs.ErrNotExist)
+		}
+		return nil, errors.New("ACP subprocess could not start; check executable permissions and the session working directory")
 	}
 
 	tree, err := attachProcessTree(cmd)
