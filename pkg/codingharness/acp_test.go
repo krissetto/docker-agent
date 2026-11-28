@@ -100,7 +100,9 @@ func newPipeACPProvider(t *testing.T, agent acp.Agent) (*acpProvider, *acp.Agent
 
 	agentConn := acp.NewAgentSideConnection(agent, a2cW, c2aR)
 	agentConn.SetLogger(slog.New(slog.DiscardHandler))
-	if setter, ok := agent.(interface{ SetAgentConnection(*acp.AgentSideConnection) }); ok {
+	if setter, ok := agent.(interface {
+		SetAgentConnection(*acp.AgentSideConnection)
+	}); ok {
 		setter.SetAgentConnection(agentConn)
 	}
 
@@ -138,17 +140,17 @@ func (p *pipeTransport) Close(_ context.Context) error {
 type fakeACPAgent struct {
 	conn *acp.AgentSideConnection
 
-	protoVersion    acp.ProtocolVersion
-	caps            acp.AgentCapabilities
-	initCapsSeen    acp.ClientCapabilities
-	resumedID       string
-	loadedID        string
-	closedID        string
-	replayOnLoad    bool
-	onPrompt        func(ctx context.Context, conn *acp.AgentSideConnection, req acp.PromptRequest) (acp.PromptResponse, error)
-	cancelCount     atomic.Int32
-	onCancel        func()
-	mu              sync.Mutex
+	protoVersion acp.ProtocolVersion
+	caps         acp.AgentCapabilities
+	initCapsSeen acp.ClientCapabilities
+	resumedID    string
+	loadedID     string
+	closedID     string
+	replayOnLoad bool
+	onPrompt     func(ctx context.Context, conn *acp.AgentSideConnection, req acp.PromptRequest) (acp.PromptResponse, error)
+	cancelCount  atomic.Int32
+	onCancel     func()
+	mu           sync.Mutex
 }
 
 func (a *fakeACPAgent) SetAgentConnection(c *acp.AgentSideConnection) { a.conn = c }
