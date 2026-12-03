@@ -199,3 +199,55 @@ func TestLocalOwnedDiscoveryKeepsShallowCheckoutBeforeRepositoryCap(t *testing.T
 	require.Equal(t, DiscoveryLimitRepositories, snapshot.Scope.LimitReason)
 	require.True(t, repositoryNames(snapshot.Repositories)["zz-top"], "a shallower checkout is not hidden by deeper lexically earlier checkouts")
 }
+
+func TestDiscoverPrunesCacheLinkedWorktreesButKeepsScopeRootedInCacheWorktree(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	gitTest(t, root, "init", "--quiet", "-b", "main")
+	require.NoError(t, os.WriteFile(filepath.Join(root, "README.md"), []byte("hello\n"), 0o644))
+	gitTest(t, root, "add", "README.md")
+	gitTest(t, root, "commit", "-m", "initial")
+
+	cacheWT := filepath.Join(root, ".cache", "worktrees", "subagents-reborn-google")
+	visibleWT := filepath.Join(root, "worktrees", "feature")
+	gitTest(t, root, "worktree", "add", "-b", "cache-branch", cacheWT)
+	gitTest(t, root, "worktree", "add", "-b", "feature-branch", visibleWT)
+
+	t.Run("main repo scope prunes .cache linked worktree", func(t *testing.T) {
+		local, err := NewLocal(root)
+		require.NoError(t, err)
+		snap, err := local.Snapshot(t.Context())
+		require.NoError(t, err)
+		require.Len(t, snap.Repositories, 1)
+		var paths []string
+		for _, wt := range snap.Repositories[0].Worktrees {
+			paths = append(paths, wt.Path)
+		}
+		require.Contains(t, paths, ".")
+		require.Contains(t, paths, filepath.ToSlash(filepath.Join("worktrees", "feature")))
+		require.NotContains(t, paths, filepath.ToSlash(filepath.Join(".cache", "worktrees", "subagents-reborn-google")))
+	})
+
+	t.Run("session rooted inside .cache/worktrees still discovers its own checkout", func(t *testing.T) {
+		local, err := NewLocal(cacheWT)
+		require.NoError(t, err)
+		snap, err := local.Snapshot(t.Context())
+		require.NoError(t, err)
+		require.Len(t, snap.Repositories, 1)
+		require.Len(t, snap.Repositories[0].Worktrees, 1)
+		require.Equal(t, ".", snap.Repositories[0].Worktrees[0].Path)
+		require.True(t, snap.Repositories[0].Worktrees[0].Current)
+	})
+
+	t.Run("session in subdirectory of .cache/worktrees still discovers its own checkout", func(t *testing.T) {
+		sub := filepath.Join(cacheWT, "pkg", "tui")
+		require.NoError(t, os.MkdirAll(sub, 0o755))
+		local, err := NewLocal(sub)
+		require.NoError(t, err)
+		snap, err := local.Snapshot(t.Context())
+		require.NoError(t, err)
+		require.Len(t, snap.Repositories, 1)
+		require.Len(t, snap.Repositories[0].Worktrees, 1)
+		require.True(t, snap.Repositories[0].Worktrees[0].Current)
+	})
+}

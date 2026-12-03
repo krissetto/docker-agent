@@ -132,7 +132,7 @@ func (m *appModel) finishPaneHydration(msg paneHydratedMsg) tea.Cmd {
 	}
 	// Exactly one initial hydration; subsequent split/focus operations reuse
 	// these canonical objects and never call Init/media discovery again.
-	initCmd := tea.Batch(page.Init(), chat.WatchGitBranch(page), ed.Init())
+	initCmd := tea.Batch(m.initRestoredPage(tx.source, application), chat.WatchGitBranch(page), ed.Init())
 	delete(m.pendingRestores, tx.source)
 	m.capturePaneSidebarSettings()
 	m.commitPaneWorkspace(tx.next)

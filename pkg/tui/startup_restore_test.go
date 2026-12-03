@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/require"
 
 	"github.com/docker/docker-agent/pkg/app"
@@ -195,4 +196,84 @@ func TestSavedManagedTabsAttachOnlyWhenSelected(t *testing.T) {
 		require.NotNil(t, owner.supervisor.GetRunner(background.ID).App.SessionHandle())
 		require.Empty(t, owner.pendingRestores)
 	}})
+}
+
+type restoreBarrierProbe struct {
+	*lifecycleProgramModel
+
+	coldResets chan string
+}
+
+func (p *restoreBarrierProbe) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	_, cmd := p.lifecycleProgramModel.Update(msg)
+	if routed, ok := msg.(messages.RoutedMsg); ok && p.chatPages[routed.SessionID] == nil {
+		if bridged, ok := routed.Inner.(messages.SessionRuntimeEventMsg); ok {
+			if _, reset := bridged.Event.(*app.SessionResetEvent); reset {
+				p.coldResets <- routed.SessionID
+			}
+		}
+	}
+	return p, cmd
+}
+
+func TestHiddenManagedSplitReacquiresMissedHistoryOnSelection(t *testing.T) {
+	dir := t.TempDir()
+	paths.SetDataDir(dir)
+	paths.SetConfigDir(dir)
+	t.Cleanup(func() { paths.SetDataDir(""); paths.SetConfigDir("") })
+	require.NoError(t, userconfig.Update(func(cfg *userconfig.Config) error {
+		cfg.Settings = &userconfig.Settings{RestoreTabs: new(true)}
+		return nil
+	}))
+	ts, err := tuistate.New(t.Context())
+	require.NoError(t, err)
+	for _, id := range []string{"active", "left", "right"} {
+		require.NoError(t, ts.AddTab(t.Context(), id, dir))
+	}
+	require.NoError(t, ts.SetActiveTab(t.Context(), "active"))
+	require.NoError(t, ts.SetPaneWorkspaceState(t.Context(), tuistate.PaneWorkspaceState{Version: 1, Workspaces: []tuistate.PaneWorkspace{{
+		AnchorSessionID: "left", FocusSessionID: "left", Layout: &tuistate.PaneLayoutNode{Ratio: 0.5, First: &tuistate.PaneLayoutNode{SessionID: "left"}, Second: &tuistate.PaneLayoutNode{SessionID: "right"}},
+	}}}))
+	require.NoError(t, ts.Close())
+
+	client, err := runtime.NewClient("http://example.invalid")
+	require.NoError(t, err)
+	transport, err := runtime.NewSessionTransport(client, runtime.WithSelectedSessionHistory())
+	require.NoError(t, err)
+	handles := make(map[string]*startupRestoreHandle)
+	restore := func(ctx context.Context, id, _ string) (SpawnedSession, error) {
+		header := session.New(session.WithID(id), session.WithAgentName("root"), session.WithWorkingDir(dir))
+		snapshot := header.Clone()
+		snapshot.AddMessage(session.UserMessage("tail of " + id))
+		handle := &startupRestoreHandle{lifecycleHandle: &lifecycleHandle{id: id}, snapshot: snapshot}
+		handles[id] = handle
+		a, err := app.NewResolved(ctx, transport, runtime.CommittedSessionView{SessionHandle: handle, Info: runtime.PreparedSessionViewInfo{
+			SessionID: id, Session: header, WorkingDir: dir, Binding: runtime.SessionBinding{AgentName: "root"},
+		}}, app.WithRuntimeServices(stubRuntime{}))
+		return SpawnedSession{App: a, Session: header}, err
+	}
+	initial, err := restore(t.Context(), "active", dir)
+	require.NoError(t, err)
+	root := New(t.Context(), nil, initial.App, dir, nil, WithHideSidebar(), WithSessionRestorer(restore), WithSavedTabEntries(func(context.Context) ([]runtime.SessionSummaryEntry, error) {
+		return []runtime.SessionSummaryEntry{{SessionID: "left"}, {SessionID: "right"}}, nil
+	})).(*appModel)
+	probe := &restoreBarrierProbe{&lifecycleProgramModel{root}, make(chan string, 2)}
+	driver := tuitest.New(t, probe, 160, 40, tuitest.WithTimeout(3*time.Second))
+	var cold []string
+	for range 2 {
+		select {
+		case id := <-probe.coldResets:
+			cold = append(cold, id)
+		case <-time.After(3 * time.Second):
+			t.Fatal("expected both observation barriers before selecting the inactive split workspace")
+		}
+	}
+	require.ElementsMatch(t, []string{"left", "right"}, cold)
+	driver.Send(messages.SwitchTabMsg{SessionID: "left"}).WaitFor(tuitest.Contains("tail of left")).WaitFor(tuitest.Contains("tail of right"))
+	driver.Send(messages.SwitchTabMsg{SessionID: "active"}).WaitFor(tuitest.Contains("tail of active"))
+	driver.Send(messages.SwitchTabMsg{SessionID: "left"}).WaitFor(tuitest.Contains("tail of left"))
+	require.EqualValues(t, 1, handles["active"].observed.Load())
+	for _, id := range cold {
+		require.EqualValues(t, 2, handles[id].observed.Load(), "only the missed baseline should be reacquired")
+	}
 }

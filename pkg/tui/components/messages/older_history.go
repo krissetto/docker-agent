@@ -46,6 +46,9 @@ func (m *model) olderHistoryRequestAfterWheel(delta int) tea.Cmd {
 	if !m.olderHistoryAvailable || m.historyStart > 0 || m.scrollOffset+delta*wheelScrollAmount*defaultScrollAmount > max(2, m.bodyHeight()/3) {
 		return nil
 	}
+	// An upward request can start at offset zero when the loaded tail fits on
+	// screen. Keep that reader anchored unless they explicitly return to bottom.
+	m.userHasScrolled = true
 	return func() tea.Msg { return OlderHistoryRequestedMsg{} }
 }
 
@@ -55,7 +58,10 @@ func (m *model) olderHistoryRequestAfterWheel(delta int) tea.Cmd {
 func PrependHistory(list Model, prefix *session.Session, start int, newerResults map[string]string, media map[int][]types.AssistantMedia) tea.Cmd {
 	m := list.(*model)
 	m.updateScrollState()
-	anchors := m.olderHistoryAnchors()
+	var anchors []historyAnchor
+	if m.userHasScrolled {
+		anchors = m.olderHistoryAnchors()
+	}
 	toolResults := replayToolResults(prefix.Messages)
 	for _, item := range prefix.Messages {
 		if !item.IsMessage() {
@@ -182,6 +188,10 @@ func (m *model) olderHistoryAnchors() []historyAnchor {
 }
 
 func (m *model) restoreOlderHistoryAnchor(anchors []historyAnchor) {
+	if !m.userHasScrolled {
+		m.setScrollOffset(m.totalScrollableHeight())
+		return
+	}
 	for _, anchor := range anchors {
 		i := m.messagePointerIndex(anchor.message)
 		if i < 0 {
@@ -193,7 +203,6 @@ func (m *model) restoreOlderHistoryAnchor(anchors []historyAnchor) {
 			m.measureSlot(i)
 		}
 		if line := m.sourceToGlobalLine(i, anchor.local); line >= 0 {
-			m.userHasScrolled = true
 			m.setScrollOffset(line - anchor.y)
 			return
 		}

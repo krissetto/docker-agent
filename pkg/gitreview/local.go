@@ -1049,7 +1049,8 @@ func discover(ctx context.Context, scope string, owner *checkout, l *Local, limi
 			} else {
 				safe := samePath(scope, listedPath)
 				if !safe {
-					safe = safeDiscoveryDirectory(scope, mustRel(scope, listedPath))
+					rel := mustRel(scope, listedPath)
+					safe = !pathHasPrunedDiscoveryComponent(rel) && safeDiscoveryDirectory(scope, rel)
 				}
 				if !safe {
 					continue

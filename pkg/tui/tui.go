@@ -358,6 +358,9 @@ type appModel struct {
 	// which point the app's live session ID takes over.
 	pendingRestores map[string]string
 
+	// A live managed tab can receive its observation baseline before it has a page.
+	missedHistoryBaseline map[string]uint64
+
 	// Startup navigation must not replace an inaccessible saved selection.
 	restoringTabs bool
 	fallbackTab   string
@@ -2456,6 +2459,14 @@ func (m *appModel) deliverRoutedMsg(msg messages.RoutedMsg) (tea.Model, tea.Cmd)
 	// UI-only cmds (spinners, scroll) are discarded since the page isn't visible.
 	chatPage, ok := m.chatPages[msg.SessionID]
 	if !ok {
+		if bridged, ok := msg.Inner.(messages.SessionRuntimeEventMsg); ok {
+			if _, reset := bridged.Event.(*app.SessionResetEvent); reset {
+				if m.missedHistoryBaseline == nil {
+					m.missedHistoryBaseline = make(map[string]uint64)
+				}
+				m.missedHistoryBaseline[msg.SessionID] = msg.RouteGeneration
+			}
+		}
 		return m, nil
 	}
 
@@ -2802,35 +2813,39 @@ func (m *appModel) finishSpawnSession(msg spawnedSessionMsg) (tea.Model, tea.Cmd
 	if err != nil {
 		return m, notification.ErrorCmd("Failed to spawn session: " + err.Error())
 	}
+	var persistCmd tea.Cmd
 	if m.tuiStore != nil {
+		store := m.tuiStore
 		workingDir := msg.workingDir
 		if msg.session.Session.WorkingDir != "" {
 			workingDir = msg.session.Session.WorkingDir
 		}
-		if err := m.tuiStore.AddTab(ctx, id, workingDir); err != nil {
-			slog.WarnContext(ctx, "Failed to persist new tab", "error", err)
+		persistCmd = func() tea.Msg {
+			if err := store.AddTab(ctx, id, workingDir); err != nil {
+				slog.WarnContext(ctx, "Failed to persist new tab", "error", err)
+			}
+			return nil
 		}
 	}
-	return m.handleSwitchTab(id)
+	model, switchCmd := m.handleSwitchTab(id)
+	return model, tea.Batch(persistCmd, switchCmd)
 }
 
 // openWorkingDirPicker opens the working directory picker dialog.
 func (m *appModel) openWorkingDirPicker() (tea.Model, tea.Cmd) {
-	var recentDirs, favoriteDirs []string
-	if m.tuiStore != nil {
-		recentDirs, _ = m.tuiStore.GetRecentDirs(m.ctx(), 10)
-		favoriteDirs, _ = m.tuiStore.GetFavoriteDirs(m.ctx())
-	}
-
 	// Use the active session's working directory so the picker reflects it
-	// instead of the process CWD.
+	// instead of the process CWD. Fall back to the cached panel working dir
+	// so opening the picker performs no synchronous I/O on the UI thread.
 	var sessionWorkingDir string
 	if runner := m.supervisor.GetRunner(m.supervisor.ActiveID()); runner != nil {
 		sessionWorkingDir = runner.WorkingDir
 	}
+	if sessionWorkingDir == "" {
+		sessionWorkingDir = m.panelWorkingDir
+	}
 
 	return m, core.CmdHandler(dialog.OpenDialogMsg{
-		Model: dialog.NewWorkingDirPickerDialog(m.ctx(), recentDirs, favoriteDirs, m.tuiStore, sessionWorkingDir),
+		Model: dialog.NewWorkingDirPickerDialog(m.ctx(), nil, nil, m.tuiStore, sessionWorkingDir),
 	})
 }
 
@@ -3014,7 +3029,7 @@ func (m *appModel) handleSwitchTab(sessionID string) (tea.Model, tea.Cmd) {
 
 	if !pageExists || !editorExists {
 		if !pageExists {
-			cmds = append(cmds, m.chatPage.Init(), chat.WatchGitBranch(m.chatPage))
+			cmds = append(cmds, m.initRestoredPage(sessionID, runner.App), chat.WatchGitBranch(m.chatPage))
 		}
 		if !editorExists {
 			cmds = append(cmds, m.editor.Init())
@@ -3382,6 +3397,7 @@ func (m *appModel) closeTabView(sessionID string, selectNext bool) (tea.Model, t
 
 	// Clean up per-session state
 	m.disposeSessionComponents(sessionID)
+	delete(m.missedHistoryBaseline, sessionID)
 	delete(m.panelData, sessionID)
 	delete(m.pendingRestores, sessionID)
 	delete(m.pendingSidebarCollapsed, sessionID)

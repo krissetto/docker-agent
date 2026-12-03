@@ -80,19 +80,46 @@ func (m *appModel) markGitSidebar() tea.Cmd {
 	if m.hideSidebar || m.leanMode {
 		return tea.Batch(cmds...)
 	}
+	// Keep Files - Git lazy while collapsed. When open in Files mode, only ensure
+	// a fast root-only BrowseRoot snapshot (e.g. after a WorkingDir change) and
+	// never trigger full Git discovery or worktree metadata prewarm.
+	watch := page.GitWatchState()
+	if !watch.Open {
+		return tea.Batch(cmds...)
+	}
+	if watch.Mode == view.ModeFiles {
+		if active := m.activeReview(); active != nil &&
+			(active.anchor != focus || active.inspecting) {
+			return tea.Batch(cmds...)
+		}
+		mode := view.ModeFiles
+		ws, ensure := m.ensureGitData(&mode)
+		cmds = append(cmds, ensure)
+		if ws != nil {
+			if _, loading := m.gitReviewPending["provider"]; loading {
+				cmds = append(cmds, m.pushGitSidebar(ws))
+			}
+		}
+		return tea.Batch(cmds...)
+	}
 	// Do not prewarm by taking ownership away from a visible Files review or
 	// diff inspector. Once that surface closes, syncGitReview calls us again.
 	if active := m.activeReview(); active != nil &&
 		(active.anchor != focus || active.mode != view.ModeChanges || active.inspecting) {
 		return tea.Batch(cmds...)
 	}
-	ws, ensure := m.ensureGitData(nil)
+	mode := view.ModeChanges
+	ws, ensure := m.ensureGitData(&mode)
 	cmds = append(cmds, ensure)
 	if ws != nil {
 		if _, loading := m.gitReviewPending["provider"]; loading {
 			cmds = append(cmds, m.pushGitSidebar(ws))
 		}
-		cmds = append(cmds, m.prewarmGitSidebarMetadata(ws))
+		if scan := m.ensureChangesScan(ws); scan != nil {
+			cmds = append(cmds, scan)
+		} else {
+			cmds = append(cmds, m.prewarmGitSidebarMetadata(ws))
+		}
 	}
 	return tea.Batch(cmds...)
 }
@@ -105,6 +132,11 @@ func (m *appModel) prewarmGitSidebarMetadata(ws *gitReviewWorkspace) tea.Cmd {
 		m.hideSidebar || m.leanMode || ws.inspecting || ws.mode != view.ModeChanges ||
 		ws.sidebarMode != view.ModeChanges || ws.snapshot.Browse {
 		return nil
+	}
+	if page, ok := m.gitPage(ws.anchor); ok {
+		if watch := page.GitWatchState(); !watch.Open || watch.Mode != view.ModeChanges {
+			return nil
+		}
 	}
 	if active := m.activeReview(); active != ws {
 		return nil
@@ -317,6 +349,8 @@ func (m *appModel) handleGitSidebarRequest(msg sidebar.GitRequestMsg) tea.Cmd {
 	case sidebar.GitLoad:
 		if ws.provider != nil && ws.snapshot == nil {
 			cmds = append(cmds, m.submitGitReviewRequest(view.RefreshRequestMsg{Owner: ws.anchor}))
+		} else if ws.provider != nil && ws.snapshot != nil && !ws.snapshot.Browse {
+			cmds = append(cmds, m.prewarmGitSidebarMetadata(ws))
 		}
 	case sidebar.GitRefresh:
 		if ws.provider != nil {
@@ -339,7 +373,11 @@ func (m *appModel) handleGitSidebarRequest(msg sidebar.GitRequestMsg) tea.Cmd {
 				cmds = append(cmds, page.RevealGit())
 			}
 		}
-		cmds = append(cmds, m.ensureChangesScan(ws))
+		if scan := m.ensureChangesScan(ws); scan != nil {
+			cmds = append(cmds, scan)
+		} else {
+			cmds = append(cmds, m.prewarmGitSidebarMetadata(ws))
+		}
 	case sidebar.GitLoadDirectory:
 		cmds = append(cmds, m.submitGitReviewRequest(view.LoadDirectoryRequestMsg{Owner: ws.anchor, WorktreeID: msg.WorktreeID, Path: msg.Path}))
 	case sidebar.GitOpenFile:

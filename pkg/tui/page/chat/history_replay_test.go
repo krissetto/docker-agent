@@ -14,6 +14,7 @@ import (
 	"github.com/docker/docker-agent/pkg/runtime"
 	"github.com/docker/docker-agent/pkg/session"
 	"github.com/docker/docker-agent/pkg/tui/animation"
+	tuibanner "github.com/docker/docker-agent/pkg/tui/banner"
 	list "github.com/docker/docker-agent/pkg/tui/components/messages"
 	"github.com/docker/docker-agent/pkg/tui/service"
 	"github.com/docker/docker-agent/pkg/tui/types"
@@ -129,4 +130,75 @@ func TestRecentReplayAcceptsLiveEventsAndResetWhilePrefixRenders(t *testing.T) {
 	require.Contains(t, ansi.Strip(p.messages.View()), "authoritative replacement tail")
 	require.NotContains(t, ansi.Strip(p.messages.View()), "queued before first usable")
 	require.NotContains(t, ansi.Strip(p.messages.View()), "live input while prefix warms")
+}
+
+func TestManagedRestoreHidesPartialTranscriptAndRetainsSameSessionFrame(t *testing.T) {
+	sess := attachedChildSession(20) // >32 items so replay spans multiple apply and render turns
+	a, _ := newSessionTestApp(t, sess, nil, nil)
+	ar := animation.NewRuntime()
+	defer ar.Stop()
+	p := New(ar, t.Context(), a, service.NewSessionState(sess)).(*chatPage)
+	defer Cleanup(p)
+	p.SetSize(120, 24)
+	p.SetCompactWorkLog(true)
+	EnableAsyncReplay(p)
+
+	stepCmd := func(cmd tea.Cmd) {
+		if cmd == nil {
+			return
+		}
+		for _, m := range unwrapPageCmd(cmd()) {
+			p.Update(m)
+		}
+	}
+
+	// 1. Waiting on observation barrier + initial replay must not flash banner or partial transcript.
+	p.waitingInitialHistory = true
+	for _, out := range []string{ansi.Strip(p.View()), ansi.Strip(p.TranscriptView())} {
+		require.NotContains(t, out, tuibanner.Lines[0])
+		require.NotContains(t, out, "follow-up")
+	}
+
+	stepCmd(p.resetProjection(runtime.SessionSnapshot{Session: sess, TranscriptPosition: sess.ItemCount()}))
+	require.True(t, Loading(p))
+	turns := 0
+	for range 400 {
+		if !Loading(p) {
+			break
+		}
+		for _, out := range []string{ansi.Strip(p.View()), ansi.Strip(p.TranscriptView())} {
+			require.NotContains(t, out, tuibanner.Lines[0], "no banner flash during replay turn %d", turns)
+			require.NotContains(t, out, "follow-up", "no partial transcript leak during replay turn %d", turns)
+			require.NotContains(t, out, "final answer", "no premature tail before replay finishes")
+		}
+		_, cmd := p.Update(replayContinueMsg{generation: p.replayGeneration})
+		stepCmd(cmd)
+		turns++
+	}
+	require.Greater(t, turns, 1, "fixture must span multiple replay turns")
+	require.False(t, Loading(p))
+	require.True(t, list.HistoryPending(p.messages), "fast reattach keeps older history deferred")
+
+	firstView := ansi.Strip(p.TranscriptView())
+	require.Contains(t, firstView, "final answer line.")
+
+	// 2. Same-session replay retains the first complete frame instead of flashing blank or partial.
+	updated := sess.Clone()
+	updated.AddMessage(session.UserMessage("same-session updated tail"))
+	stepCmd(p.resetProjection(runtime.SessionSnapshot{Session: updated, TranscriptPosition: updated.ItemCount()}))
+	require.True(t, Loading(p))
+	for range 400 {
+		if !Loading(p) {
+			break
+		}
+		for _, out := range []string{ansi.Strip(p.View()), ansi.Strip(p.TranscriptView())} {
+			require.Contains(t, out, "final answer line.", "same-session replay retains previous complete frame")
+			require.NotContains(t, out, tuibanner.Lines[0])
+			require.NotContains(t, out, "same-session updated tail")
+		}
+		_, cmd := p.Update(replayContinueMsg{generation: p.replayGeneration})
+		stepCmd(cmd)
+	}
+	require.False(t, Loading(p))
+	require.Contains(t, ansi.Strip(p.TranscriptView()), "same-session updated tail")
 }

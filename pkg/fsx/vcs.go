@@ -235,9 +235,123 @@ func (m *VCSMatcher) ShouldIgnore(path string) bool {
 	info, err := os.Stat(path)
 	isDir := err == nil && info.IsDir()
 
+	return m.matchRelPath(relPath, isDir)
+}
+
+// ShouldIgnoreEntry checks if a path should be ignored based on VCS rules when
+// the caller already knows whether the entry is a directory (e.g. from os.ReadDir),
+// avoiding an extra os.Stat syscall.
+func (m *VCSMatcher) ShouldIgnoreEntry(path string, isDir bool) bool {
+	if m == nil {
+		return false
+	}
+
+	base := filepath.Base(path)
+	if base == ".git" {
+		return true
+	}
+	normalizedPath := filepath.ToSlash(path)
+	if strings.Contains(normalizedPath, "/.git/") || strings.HasSuffix(normalizedPath, "/.git") || strings.HasPrefix(normalizedPath, ".git/") {
+		return true
+	}
+
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	if resolved, err := filepath.EvalSymlinks(absPath); err == nil {
+		absPath = resolved
+	}
+
+	relPath, err := filepath.Rel(m.repoRoot, absPath)
+	if err != nil {
+		return false
+	}
+	if relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) {
+		return false
+	}
+
+	return m.matchRelPath(relPath, isDir)
+}
+
+func (m *VCSMatcher) matchRelPath(relPath string, isDir bool) bool {
 	normalizedRelPath := filepath.ToSlash(relPath)
 	pathComponents := strings.Split(normalizedRelPath, "/")
-	matched := m.matcher.Match(pathComponents, isDir)
+	return m.matcher.Match(pathComponents, isDir)
+}
 
-	return matched
+// NewShallowVCSMatcher creates a VCSMatcher for filtering immediate children of dir
+// without recursively walking the repository tree. It locates the nearest enclosing
+// git worktree root by walking upward from dir and reads only the .gitignore files
+// along the ancestor chain from that root down to dir.
+// Returns (nil, nil) if dir is not inside a git repository.
+func NewShallowVCSMatcher(dir string) (*VCSMatcher, error) {
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	if resolved, err := filepath.EvalSymlinks(absDir); err == nil {
+		absDir = resolved
+	}
+
+	repoRoot, found := findEnclosingRepoRoot(absDir)
+	if !found {
+		return nil, nil
+	}
+
+	rel, err := filepath.Rel(repoRoot, absDir)
+	if err != nil {
+		return nil, err
+	}
+
+	var chain []string
+	if rel != "." && rel != "" {
+		chain = strings.Split(filepath.ToSlash(rel), "/")
+	}
+
+	var patterns []gitignore.Pattern
+	cur := repoRoot
+	patterns = append(patterns, readGitignoreFile(filepath.Join(cur, ".gitignore"), nil)...)
+	for i, part := range chain {
+		cur = filepath.Join(cur, part)
+		domain := chain[:i+1]
+		patterns = append(patterns, readGitignoreFile(filepath.Join(cur, ".gitignore"), domain)...)
+	}
+
+	return &VCSMatcher{
+		repoRoot: repoRoot,
+		matcher:  gitignore.NewMatcher(patterns),
+	}, nil
+}
+
+// findEnclosingRepoRoot walks upward from absDir to find the nearest git worktree root.
+func findEnclosingRepoRoot(absDir string) (string, bool) {
+	cur := absDir
+	for {
+		if isGitWorktree(cur) {
+			return cur, true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", false
+		}
+		cur = parent
+	}
+}
+
+func readGitignoreFile(path string, domain []string) []gitignore.Pattern {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	lines := strings.Split(string(data), "\n")
+	patterns := make([]gitignore.Pattern, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimRight(line, "\r")
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		patterns = append(patterns, gitignore.ParsePattern(line, domain))
+	}
+	return patterns
 }

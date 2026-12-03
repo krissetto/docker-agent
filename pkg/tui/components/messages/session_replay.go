@@ -246,6 +246,14 @@ func (m *model) applySessionReplay(render bool) (bool, tea.Cmd) {
 	// hides history that is already paged in.
 	if r.initial {
 		m.historyStart = r.renderPosition + 1
+		if m.historyStart > 0 && m.workEnabled {
+			m.workProjectionDirty = true
+			m.syncWorkProjection()
+		}
+	}
+	if len(m.workCommands) > 0 {
+		cmds = append(cmds, m.workCommands...)
+		m.workCommands = nil
 	}
 	// The rendered heights become the slot geometry; older rows are estimates until a
 	// viewport demand measures them. The bodies rendered above stay materialized.
@@ -300,6 +308,9 @@ func ReconcileReplay(list Model) bool {
 	if !m.renderDirty && m.themeGeneration == styles.ThemeGeneration() {
 		return false
 	}
+	if m.lastFrameOutput != "" {
+		m.retainedReplayFrame = m.lastFrameOutput
+	}
 	m.replay = &sessionReplay{renderOnly: true}
 	return true
 }
@@ -348,12 +359,10 @@ func ContinueHistory(list Model) tea.Cmd {
 			m.historyReplay = nil
 		}
 		m.invalidateHistoryStep()
+		m.syncWorkProjection()
 		m.settleGeometry()
 		delta := m.layoutTotal() - oldHeight
-		if m.userHasScrolled {
-			m.scrollOffset = max(0, min(m.layoutTotal()-m.height, m.scrollOffset+delta))
-			m.scrollview.SetScrollOffset(m.scrollOffset)
-		}
+		m.shiftReaderForHistory(delta)
 		if m.historyStart == 0 {
 			return nil
 		}
@@ -459,9 +468,17 @@ func (m *model) prependHistory(prefix []int) {
 		m.historyReplay = nil
 	}
 	m.publishFacade(false)
-	m.scrollOffset += delta
+	m.shiftReaderForHistory(delta)
+	m.urlSpans.clear()
+	m.invalidateFrameContent()
+	m.invalidateView()
+}
+
+// Geometry prepended above the reader isn't live tail growth or a scroll gesture.
+func (m *model) shiftReaderForHistory(delta int) {
+	m.scrollOffset = max(0, min(m.totalScrollableHeight()-m.height, m.scrollOffset+delta))
 	m.consumeGeometryDelta(delta)
-	m.scrollview.SetScrollOffset(m.scrollOffset)
+	m.scrollview.SetLayoutScrollOffset(m.scrollOffset)
 	if m.selection.active {
 		m.selection.startLine += delta
 		m.selection.endLine += delta
@@ -470,7 +487,4 @@ func (m *model) prependHistory(prefix []int) {
 	}
 	m.CancelReferenceHover()
 	m.cancelImageClick()
-	m.urlSpans.clear()
-	m.invalidateFrameContent()
-	m.invalidateView()
 }

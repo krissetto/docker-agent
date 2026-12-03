@@ -59,6 +59,9 @@ func TestSandboxNewTabRoutesThroughWorkingDirectoryPicker(t *testing.T) {
 			require.Empty(t, spy.dirs)
 			require.Equal(t, 1, m.supervisor.Count())
 			open.Model.SetSize(120, 40)
+			for _, msg := range collectMsgs(open.Model.Init()) {
+				_, _ = open.Model.Update(msg)
+			}
 
 			// The first row selects the active workspace, not the process cwd.
 			_, cmd = open.Model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -70,7 +73,11 @@ func TestSandboxNewTabRoutesThroughWorkingDirectoryPicker(t *testing.T) {
 			_, _ = open.Model.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 			_, _ = open.Model.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 			_, cmd = open.Model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-			require.Nil(t, cmd, "entering a directory does not spawn")
+			enterMsgs := collectMsgs(cmd)
+			require.False(t, hasMsg[messages.SpawnSessionMsg](enterMsgs), "entering a directory does not spawn")
+			for _, msg := range enterMsgs {
+				_, _ = open.Model.Update(msg)
+			}
 			_, cmd = open.Model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 			selected, ok = firstOfType[messages.SpawnSessionMsg](collectMsgs(cmd))
 			require.True(t, ok)
@@ -118,7 +125,11 @@ func TestSandboxWorkingDirectoryPickerCancelAndParent(t *testing.T) {
 	// Sandbox mounts define visibility; the picker must not add a workspace fence.
 	_, _ = open.Model.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	_, cmd = open.Model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	require.Nil(t, cmd)
+	parentMsgs := collectMsgs(cmd)
+	require.False(t, hasMsg[messages.SpawnSessionMsg](parentMsgs), "entering parent directory does not spawn")
+	for _, msg := range parentMsgs {
+		_, _ = open.Model.Update(msg)
+	}
 	_, cmd = open.Model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	selected, ok := firstOfType[messages.SpawnSessionMsg](collectMsgs(cmd))
 	require.True(t, ok)

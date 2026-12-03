@@ -1097,7 +1097,7 @@ func (p *chatPage) messagesView(sl sidebarLayout) string {
 		return p.contentOverlay.View()
 	}
 	messagesView := p.messages.View()
-	if messagesView != "" || !p.showStartupBanner || p.hideBanner {
+	if messagesView != "" || !p.showStartupBanner || p.hideBanner || p.waitingInitialHistory || p.replay != nil {
 		return messagesView
 	}
 	if sl.chatWidth < tuibanner.Width || sl.chatHeight < tuibanner.Height {

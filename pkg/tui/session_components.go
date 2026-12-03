@@ -37,6 +37,24 @@ func (m *appModel) adoptSessionView(a *app.App, sess *session.Session, workingDi
 	return id, m.routePaneCmd(id, tea.Batch(page.Init(), chat.WatchGitBranch(page), editor.Init())), nil
 }
 
+// A selected-history page needs the observation barrier (absolute positions,
+// paging cursors and live seeds), not just the App's current transcript slice.
+func (m *appModel) initRestoredPage(id string, a *app.App) tea.Cmd {
+	init := m.chatPages[id].Init()
+	missed, ok := m.missedHistoryBaseline[id]
+	delete(m.missedHistoryBaseline, id)
+	if !ok || !a.SelectedSessionHistory() {
+		return init
+	}
+	if generation, current := m.supervisor.RouteGeneration(id); !current || missed != generation {
+		return init
+	}
+	return tea.Batch(init, func() tea.Msg {
+		a.RefreshSessionHistory()
+		return nil
+	})
+}
+
 // disposeSessionComponents is event-loop-only, shared by replacement and close.
 // In particular an overwritten editor must release its hover animations and temporary paste files.
 func (m *appModel) disposeSessionComponents(id string) {

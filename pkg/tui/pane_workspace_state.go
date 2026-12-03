@@ -323,7 +323,7 @@ func (m *appModel) ensurePaneWorkspaceComponents() tea.Cmd {
 			delete(m.pendingSidebarCollapsed, id)
 		}
 		page, editor := m.chatPages[id], m.editors[id]
-		commands = append(commands, page.Init(), chat.WatchGitBranch(page), editor.Init())
+		commands = append(commands, m.initRestoredPage(id, runner.App), chat.WatchGitBranch(page), editor.Init())
 	}
 	return tea.Batch(commands...)
 }

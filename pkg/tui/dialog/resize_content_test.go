@@ -35,6 +35,7 @@ func TestPickerResizeContentMovesWithChrome(t *testing.T) {
 				title = "Attach File"
 			case "directory":
 				picker := NewWorkingDirPickerDialog(t.Context(), nil, nil, nil, root).(*workingDirPickerDialog)
+				picker.Update(picker.startBrowseLoadCmd(root)())
 				d = picker
 				filter = picker.textInput.SetValue
 				title = "Select Working Directory"

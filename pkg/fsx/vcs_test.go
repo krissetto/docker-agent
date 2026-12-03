@@ -207,3 +207,65 @@ func TestNewVCSMatcher(t *testing.T) {
 		assert.False(t, m.ShouldIgnore(dir), "the root is not itself ignored")
 	})
 }
+
+func TestNewShallowVCSMatcher(t *testing.T) {
+	t.Parallel()
+
+	t.Run("non-git directory returns nil", func(t *testing.T) {
+		t.Parallel()
+		m, err := NewShallowVCSMatcher(t.TempDir())
+		require.NoError(t, err)
+		assert.Nil(t, m)
+	})
+
+	t.Run("reads root and ancestor gitignore without walking subdirectories", func(t *testing.T) {
+		t.Parallel()
+
+		repo := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(repo, ".git"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("ignored-root/\n"), 0o644))
+
+		nested := filepath.Join(repo, "sub")
+		require.NoError(t, os.MkdirAll(filepath.Join(nested, "ignored-root"), 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Join(nested, "ignored-local"), 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Join(nested, "visible"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(nested, ".gitignore"), []byte("ignored-local/\n"), 0o644))
+
+		// Create an unreadable sibling directory; a recursive walk would fail trying to descend into it.
+		unreadable := filepath.Join(repo, "unreadable")
+		require.NoError(t, os.MkdirAll(unreadable, 0o755))
+		require.NoError(t, os.Chmod(unreadable, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(unreadable, 0o755) })
+
+		m, err := NewShallowVCSMatcher(nested)
+		require.NoError(t, err)
+		require.NotNil(t, m)
+
+		assert.True(t, m.ShouldIgnoreEntry(filepath.Join(nested, "ignored-root"), true))
+		assert.True(t, m.ShouldIgnoreEntry(filepath.Join(nested, "ignored-local"), true))
+		assert.False(t, m.ShouldIgnoreEntry(filepath.Join(nested, "visible"), true))
+	})
+
+	t.Run("detects linked git worktree where .git is a gitfile", func(t *testing.T) {
+		t.Parallel()
+
+		realGitDir := filepath.Join(t.TempDir(), "gitdir")
+		require.NoError(t, os.MkdirAll(realGitDir, 0o755))
+
+		worktree := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(worktree, ".git"), []byte("gitdir: "+realGitDir+"\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(worktree, ".gitignore"), []byte("build/\n"), 0o644))
+
+		sub := filepath.Join(worktree, "pkg")
+		require.NoError(t, os.MkdirAll(filepath.Join(sub, "build"), 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Join(sub, "src"), 0o755))
+
+		m, err := NewShallowVCSMatcher(sub)
+		require.NoError(t, err)
+		require.NotNil(t, m)
+
+		assert.True(t, m.ShouldIgnoreEntry(filepath.Join(sub, "build"), true))
+		assert.False(t, m.ShouldIgnoreEntry(filepath.Join(sub, "src"), true))
+	})
+}

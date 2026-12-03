@@ -909,3 +909,43 @@ func TestDirectoryGenerationClearsOnlyPendingRequestGuards(t *testing.T) {
 	retry := drainGit(m.git.requestDirectory("wt", "missing"))
 	require.Equal(t, []GitRequestMsg{{Owner: "page", Action: GitLoadDirectory, WorktreeID: "wt", Path: "missing"}}, retry)
 }
+
+func TestGitSectionHeaderSpinnerNotStuckOnUnscannedOrFilesMode(t *testing.T) {
+	t.Run("unscanned worktree in changes mode without active scan does not spin", func(t *testing.T) {
+		m := gitSidebar(t)
+		snap := gitSnapshot(review.StateUnscanned)
+		m.SetGitChanges(GitChanges{Available: true, Snapshot: snap, Mode: review.ModeChanges})
+		m.git.expanded = map[string]bool{gitSectionKey: true}
+		m.git.rebuild()
+		m.invalidateCache()
+		assert.False(t, m.git.loading(), "unscanned placeholder alone must not drive the spinner")
+		for _, line := range strings.Split(gitView(m), "\n") {
+			if strings.Contains(line, "Files - Git") {
+				assert.NotContains(t, line, "⠋")
+			}
+		}
+	})
+
+	t.Run("browse root unscanned worktree in files mode does not spin", func(t *testing.T) {
+		m := gitSidebar(t)
+		snap := &review.Snapshot{
+			Browse: true,
+			Repositories: []review.Repository{{
+				ID:        "r1",
+				Name:      "docker-agent",
+				Kind:      review.RepoPrimary,
+				Worktrees: []review.Worktree{{ID: "w1", Path: ".", Current: true, State: review.StateUnscanned}},
+			}},
+		}
+		m.SetGitChanges(GitChanges{Available: true, Snapshot: snap, Mode: review.ModeFiles})
+		m.git.expanded = map[string]bool{gitSectionKey: true}
+		m.git.rebuild()
+		m.invalidateCache()
+		assert.False(t, m.git.loading(), "Files mode must not spin on BrowseRoot unscanned placeholder")
+		for _, line := range strings.Split(gitView(m), "\n") {
+			if strings.Contains(line, "Files - Git") {
+				assert.NotContains(t, line, "⠋")
+			}
+		}
+	})
+}

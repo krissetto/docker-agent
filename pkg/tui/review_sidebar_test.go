@@ -145,14 +145,24 @@ func (h *reviewHarness) clickText(label string) {
 	h.t.Fatalf("%q not rendered:\n%s", label, frame)
 }
 
-func TestCollapsedGitSidebarPrewarmsBoundedMetadataWithoutHydratingDocuments(t *testing.T) {
+func TestCollapsedGitSidebarStaysLazyAndExpandedGitPrewarmsBoundedMetadata(t *testing.T) {
 	h := newReviewHarness(t, 140)
 	useUnscannedSidebarProvider(h)
 	h.pump(h.m.syncGitReview())
 	require.True(t, h.page.git.Available)
+	assert.Zero(t, h.provider.snapshots, "collapsed Files - Git stays lazy and performs no eager discovery")
+	assert.Empty(t, h.provider.worktrees, "collapsed Files - Git performs no eager worktree scans")
+
+	h.page.watch = sidebar.GitWatchMsg{Owner: "s1", Open: true, Mode: view.ModeFiles}
+	h.pump(h.m.syncGitReview())
+	assert.Zero(t, h.provider.snapshots, "Files mode uses BrowseRoot and performs no eager Git discovery")
+	assert.Empty(t, h.provider.worktrees, "Files mode performs no eager worktree scans")
+
+	h.page.watch = sidebar.GitWatchMsg{Owner: "s1", Open: true, Mode: view.ModeChanges}
+	h.pump(h.m.syncGitReview())
 	require.Nil(t, h.page.overlay, "metadata prewarm does not open an inspector")
 	require.NotNil(t, h.page.git.Snapshot)
-	assert.Equal(t, 1, h.provider.snapshots, "collapsed sidebar performs discovery once")
+	assert.Equal(t, 1, h.provider.snapshots, "expanded Git sidebar performs discovery once")
 	assert.Equal(t, []string{"w1", "w2", "w3"}, h.provider.worktrees, "all discovered statuses are loaded")
 	assert.Empty(t, h.provider.documents, "prewarm never asks for patches")
 	assert.Empty(t, h.provider.dirs, "prewarm never asks for file history/listings")
@@ -165,6 +175,7 @@ func TestCollapsedGitSidebarDefersPrewarmUntilVisibleAndNoCompetingSurface(t *te
 	t.Run("hidden sidebar", func(t *testing.T) {
 		h := newReviewHarness(t, 140)
 		useUnscannedSidebarProvider(h)
+		h.page.watch = sidebar.GitWatchMsg{Owner: "s1", Open: true, Mode: view.ModeChanges}
 		h.m.hideSidebar = true
 		h.pump(h.m.syncGitReview())
 		assert.Zero(t, h.provider.snapshots)
@@ -183,6 +194,7 @@ func TestCollapsedGitSidebarDefersPrewarmUntilVisibleAndNoCompetingSurface(t *te
 		h.pump(cmd)
 		h.pump(h.m.syncGitReview())
 		assert.Zero(t, h.provider.snapshots, "the Files intent keeps the sidebar from scanning Git")
+		h.page.watch = sidebar.GitWatchMsg{Owner: "s1", Open: true, Mode: view.ModeChanges}
 		h.pump(browseRequest(h, "s1", sidebar.GitShowChanges))
 		assert.Equal(t, 1, h.provider.snapshots, "selecting Changes starts the deferred scan")
 		assert.NotEmpty(t, h.provider.worktrees)
@@ -196,6 +208,7 @@ func TestCollapsedGitSidebarDefersPrewarmUntilVisibleAndNoCompetingSurface(t *te
 		h.openDockerfile()
 		require.True(t, h.m.activeReview().inspecting)
 		assert.Len(t, h.provider.worktrees, loadedBeforeInspector, "opening the inspector does not scan additional worktrees")
+		h.page.watch = sidebar.GitWatchMsg{Owner: "s1", Open: true, Mode: view.ModeChanges}
 		_, closeCmd := h.m.Update(view.CloseRequestMsg{Owner: "s1"})
 		h.pump(closeCmd)
 		h.pump(h.m.syncGitReview())
@@ -224,6 +237,7 @@ func TestCollapsedGitSidebarUnavailableProviderDoesNotRetryUntilRequested(t *tes
 		factoryCalls++
 		return nil, nil, errors.New("provider unavailable")
 	}
+	h.page.watch = sidebar.GitWatchMsg{Owner: "s1", Open: true, Mode: view.ModeChanges}
 	h.pump(h.m.syncGitReview())
 	require.Equal(t, 1, factoryCalls)
 	for range 5 {
@@ -256,6 +270,7 @@ func TestCollapsedGitSidebarMetadataPrewarmBatchesAllWorktrees(t *testing.T) {
 			h.m.gitReviews = map[string]*gitReviewWorkspace{owner: ws}
 			h.m.gitReviewOwner = owner
 			h.m.gitReviewGeneration++
+			h.page.watch = sidebar.GitWatchMsg{Owner: owner, Open: true, Mode: view.ModeChanges}
 			h.m.gitSidebarMarked = map[string]bool{owner: true}
 			cmd := h.m.prewarmGitSidebarMetadata(ws)
 			require.NotNil(t, cmd)
@@ -286,6 +301,7 @@ func TestCollapsedGitSidebarPrewarmStopsWhenHiddenAndResumes(t *testing.T) {
 	h.m.gitReviews = map[string]*gitReviewWorkspace{owner: ws}
 	h.m.gitReviewOwner = owner
 	h.m.gitReviewGeneration++
+	h.page.watch = sidebar.GitWatchMsg{Owner: owner, Open: true, Mode: view.ModeChanges}
 	h.m.gitSidebarMarked = map[string]bool{owner: true}
 	cmd := h.m.prewarmGitSidebarMetadata(ws)
 	initial := cmd().(tea.BatchMsg)
@@ -313,6 +329,7 @@ func TestCollapsedGitSidebarPrewarmStopsSchedulingAfterPaneSwitch(t *testing.T) 
 	h.m.gitReviews = map[string]*gitReviewWorkspace{owner: ws}
 	h.m.gitReviewOwner = owner
 	h.m.gitReviewGeneration++
+	h.page.watch = sidebar.GitWatchMsg{Owner: owner, Open: true, Mode: view.ModeChanges}
 	h.m.gitSidebarMarked = map[string]bool{owner: true}
 	cmd := h.m.prewarmGitSidebarMetadata(ws)
 	require.NotNil(t, cmd)
@@ -339,6 +356,7 @@ func TestCollapsedGitSidebarPrewarmErrorDoesNotTightLoop(t *testing.T) {
 	h.m.gitReviews = map[string]*gitReviewWorkspace{owner: ws}
 	h.m.gitReviewOwner = owner
 	h.m.gitReviewGeneration++
+	h.page.watch = sidebar.GitWatchMsg{Owner: owner, Open: true, Mode: view.ModeChanges}
 	h.m.gitSidebarMarked = map[string]bool{owner: true}
 	h.pump(h.m.prewarmGitSidebarMetadata(ws))
 	require.Eventually(t, func() bool { return ws.prewarm.complete }, time.Second, time.Millisecond, "failed worktrees are marked unavailable and batch proceeds")
@@ -355,6 +373,8 @@ func TestReviewSidebarRemoteIncompleteDiscoveryStaysCompact(t *testing.T) {
 	useUnscannedSidebarProvider(h)
 	withRealPage(t, h)
 	h.pump(h.m.syncGitReview())
+	h.clickText("Git")
+	h.settle()
 	ws := h.m.activeReview()
 	require.NotNil(t, ws)
 	require.NotNil(t, ws.snapshot)
@@ -363,7 +383,6 @@ func TestReviewSidebarRemoteIncompleteDiscoveryStaysCompact(t *testing.T) {
 	ws.snapshot.Scope.LimitValue = 4096
 	ws.snapshot.Scope.Note = "Partial scan: discovery entry limit reached (4096 entries). This remote view cannot continue discovery; some repositories may be missing."
 	h.pump(h.m.pushGitSidebar(ws))
-	h.clickText("Git")
 	h.settle()
 	h.m.viewCacheValid = false
 	frame := ansi.Strip(h.m.composeView().Content)
@@ -422,12 +441,14 @@ func TestReviewRootClickSidebarFileShowsDiffBesideNormalSidebar(t *testing.T) {
 	withRealPage(t, h)
 	h.pump(h.m.syncGitReview())
 	h.settle()
-	assert.Equal(t, 1, h.provider.snapshots, "visible collapsed sidebar starts bounded discovery")
-	assert.NotEmpty(t, h.provider.worktrees, "status metadata is prewarmed")
-	assert.Empty(t, h.provider.documents, "metadata prewarm does not hydrate diffs")
+	assert.Zero(t, h.provider.snapshots, "visible collapsed sidebar stays lazy before expand")
+	assert.Empty(t, h.provider.worktrees, "collapsed sidebar does not prewarm worktrees")
 
 	h.clickText("Git")
 	h.settle()
+	assert.Equal(t, 1, h.provider.snapshots, "expanding Git starts bounded discovery")
+	assert.NotEmpty(t, h.provider.worktrees, "status metadata is prewarmed once expanded")
+	assert.Empty(t, h.provider.documents, "metadata prewarm does not hydrate diffs")
 	h.m.viewCacheValid = false
 	frame := ansi.Strip(h.m.composeView().Content)
 	assert.Contains(t, frame, "work")
@@ -586,8 +607,9 @@ func TestReviewInterruptedScanNeverLeavesSidebarLoading(t *testing.T) {
 	h.m.gitReviewFactory = func(*app.App, string, string) (gitreview.Provider, *view.Snapshot, error) {
 		return provider, nil, nil
 	}
-	h.pump(h.m.syncGitReview()) // collapsed-sidebar discovery and bounded prewarm finish
-	require.NotNil(t, h.page.git.Snapshot, "prewarm has already discovered the sidebar snapshot")
+	h.page.watch = sidebar.GitWatchMsg{Owner: "s1", Open: true, Mode: view.ModeChanges}
+	h.pump(h.m.syncGitReview()) // expanded Git discovery and bounded prewarm finish
+	require.NotNil(t, h.page.git.Snapshot, "expanded Git sidebar has discovered the snapshot")
 	ws := h.m.activeReview()
 	require.NotNil(t, ws)
 	provider.lateResult = true
@@ -757,6 +779,7 @@ func TestInspectorRefreshContinuesWithCollapsedSidebarAndOnlyItsWorktree(t *test
 	require.True(t, ws.inspecting)
 	require.NotNil(t, ws.snapshot)
 	require.NotNil(t, ws.provider)
+	ws.snapshot.Repositories[0].Worktrees[0].State = view.StateReady
 	h.m.gitRefreshScheduled, h.m.gitRefreshScope = false, ""
 	timer := h.m.handleGitWatch(page.GitWatchState())
 	require.NotNil(t, timer, "a visible inspector keeps its known target fresh without the sidebar")
@@ -840,4 +863,25 @@ func TestCancelledDirectoryRequestGenerationAllowsSidebarRetry(t *testing.T) {
 	require.NotNil(t, retry)
 	_, pending = h.m.gitReviewPending["dir:w1\x00src"]
 	assert.True(t, pending)
+}
+
+func TestFilesModeReloadsBrowseRootAfterWorkingDirChangeWithoutGitDiscovery(t *testing.T) {
+	h := newReviewHarness(t, 140)
+	useUnscannedSidebarProvider(h)
+	h.page.watch = sidebar.GitWatchMsg{Owner: "s1", Open: true, Mode: view.ModeFiles}
+	h.pump(h.m.syncGitReview())
+	require.NotNil(t, h.page.git.Snapshot)
+	assert.True(t, h.page.git.Snapshot.Browse, "initial open Files mode loads root-only BrowseRoot")
+	assert.Zero(t, h.provider.snapshots, "Files mode does not run full Git discovery")
+	assert.Empty(t, h.provider.worktrees, "Files mode does not prewarm worktree metadata")
+
+	// Simulate WorkingDir change: syncGitReview closes the stale workspace, then
+	// markGitSidebar reloads BrowseRoot for the new folder without ModeChanges discovery.
+	h.sess.WorkingDir = "/work-next"
+	h.pump(h.m.syncGitReview())
+	h.pump(h.m.syncGitReview())
+	require.NotNil(t, h.page.git.Snapshot)
+	assert.True(t, h.page.git.Snapshot.Browse, "new WorkingDir reloads root-only BrowseRoot")
+	assert.Zero(t, h.provider.snapshots, "reloading Files after WorkingDir change does not run full Git discovery")
+	assert.Empty(t, h.provider.worktrees, "reloading Files after WorkingDir change does not prewarm worktrees")
 }

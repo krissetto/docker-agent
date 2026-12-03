@@ -437,14 +437,15 @@ func TestReviewChangesCommandRevealsSidebarAndPrewarmsMetadata(t *testing.T) {
 	h := newReviewHarness(t, 140)
 	h.pump(h.m.syncGitReview())
 	assert.True(t, h.page.git.Available, "the section is offered")
-	assert.Equal(t, 1, h.provider.snapshots, "the visible collapsed sidebar performs one bounded metadata scan")
+	assert.Zero(t, h.provider.snapshots, "the visible collapsed sidebar stays lazy")
 
+	h.page.watch = sidebar.GitWatchMsg{Owner: "s1", Open: true, Mode: view.ModeChanges}
 	_, cmd := h.m.Update(messages.RevealGitChangesMsg{})
 	h.pump(cmd)
 	assert.Equal(t, 1, h.page.revealed)
 	assert.Equal(t, PanelSidebarGit, h.m.focusedPanel, "/changes focuses the section")
 	assert.True(t, h.page.gitFocused)
-	assert.Equal(t, 1, h.provider.snapshots, "expanding reuses discovery")
+	assert.Equal(t, 1, h.provider.snapshots, "revealing Changes performs discovery once")
 	assert.Equal(t, 3, len(h.provider.worktrees), "discovered worktrees receive bounded metadata-only prewarm")
 	assert.Empty(t, h.provider.documents, "prewarm never reads diffs or history")
 	assert.Empty(t, h.provider.dirs, "prewarm never loads file contents")

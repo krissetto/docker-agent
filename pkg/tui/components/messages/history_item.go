@@ -37,6 +37,7 @@ func ReplaceHistoryItem(list Model, position int, item *session.Session, results
 	if m.userHasScrolled {
 		anchors = m.olderHistoryAnchors()
 	}
+	selEndpoints, hasSel := m.captureHistorySelection()
 	p := &model{
 		ar: m.ar, width: m.width, height: m.height, scrollview: m.scrollview, sessionState: m.sessionState, subagents: m.subagents,
 		toolRenderers: m.toolRenderers, nextResponseGroup: m.nextResponseGroup, backgroundSession: m.backgroundSession,
@@ -102,7 +103,6 @@ func ReplaceHistoryItem(list Model, position int, item *session.Session, results
 	m.workProjectionDirty = true
 	m.markSlotsStale()
 	m.layoutAnchor = viewportAnchor{}
-	m.clearSelection()
 	m.clearPointerHoverTargets()
 	m.CancelReferenceHover()
 	m.cancelImageClick()
@@ -115,8 +115,77 @@ func ReplaceHistoryItem(list Model, position int, item *session.Session, results
 	}
 	m.layoutViewport()
 	m.restoreOlderHistoryAnchor(anchors)
+	if m.userHasScrolled {
+		for range 3 {
+			before := m.scrollOffset
+			m.layoutViewport()
+			m.restoreOlderHistoryAnchor(anchors)
+			if m.scrollOffset == before {
+				break
+			}
+		}
+	}
+	m.consumeGeometryDelta(m.layoutTotal() - m.followBaseline())
 	m.updateScrollState()
+	if hasSel {
+		m.restoreHistorySelection(selEndpoints)
+	} else if m.selection.active {
+		m.clearSelection()
+	}
 	return tea.Batch(cmds...)
+}
+
+type historySelectionEndpoint struct {
+	message *types.Message
+	local   int
+}
+
+func (m *model) captureHistorySelection() ([]historySelectionEndpoint, bool) {
+	if !m.selection.active {
+		return nil, false
+	}
+	count := 2
+	if m.selection.anchored {
+		count = 4
+	}
+	endpoints := make([]historySelectionEndpoint, count)
+	for k := range count {
+		line, _ := m.selection.endpoint(k)
+		i, local := m.globalLineToMessageLineCanonical(*line)
+		if i < 0 || i >= len(m.messages) {
+			return nil, false
+		}
+		endpoints[k] = historySelectionEndpoint{message: m.messages[i], local: local}
+	}
+	return endpoints, true
+}
+
+func (m *model) restoreHistorySelection(endpoints []historySelectionEndpoint) {
+	indices := make([]int, len(endpoints))
+	for k, ep := range endpoints {
+		i := m.messagePointerIndex(ep.message)
+		if i < 0 {
+			m.clearSelection()
+			return
+		}
+		indices[k] = i
+		if source, ok := m.workSourceToHeader[i]; ok {
+			m.ensureSlotLines(source)
+		} else {
+			m.ensureSlotLines(i)
+		}
+	}
+	for k, ep := range endpoints {
+		global := m.sourceToGlobalLine(indices[k], ep.local)
+		if global < 0 {
+			m.clearSelection()
+			return
+		}
+		line, _ := m.selection.endpoint(k)
+		*line = global
+	}
+	m.selection.dropRefs()
+	m.invalidateView()
 }
 
 func (m *model) shiftHistoryRows(start, end, count int) {

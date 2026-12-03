@@ -162,10 +162,10 @@ func (g *gitSection) rebuild() {
 	g.revision++
 	g.rows = g.rows[:0]
 	g.summaryLoading = false
-	if g.data.Snapshot != nil {
+	if g.data.Snapshot != nil && g.data.Mode != review.ModeFiles {
 		for _, repo := range g.data.Snapshot.Repositories {
 			for _, wt := range repo.Worktrees {
-				g.summaryLoading = g.summaryLoading || wt.State == review.StateUnscanned || wt.State == review.StateLoading
+				g.summaryLoading = g.summaryLoading || wt.State == review.StateLoading || wt.CountsState == review.StateLoading
 			}
 		}
 	}

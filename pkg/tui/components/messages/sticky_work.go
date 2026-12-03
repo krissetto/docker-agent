@@ -53,7 +53,7 @@ func (m *model) sectionStickyWorkAt(offset int, animated bool) (int, *workblock.
 		return 0, nil, false
 	}
 	exchange := m.workProjection.exchanges[exchangeIndex]
-	if exchange.boundary < 0 || exchange.boundary >= len(m.messages) || m.messages[exchange.boundary].Type != types.MessageTypeUser || len(exchange.work) == 0 {
+	if !m.stickyWorkBoundaryValid(exchange) {
 		return 0, nil, false
 	}
 	// Paging may retain a prefix of this exchange outside the current layout.
@@ -185,4 +185,16 @@ func (m *model) stickyWorkBottomReserve(total int) int {
 		return 1
 	}
 	return 0
+}
+
+func (m *model) stickyWorkBoundaryValid(exchange workExchange) bool {
+	if len(exchange.work) == 0 {
+		return false
+	}
+	if exchange.boundary >= 0 && exchange.boundary < len(m.messages) {
+		return m.messages[exchange.boundary].Type == types.MessageTypeUser
+	}
+	// A bounded tail can begin after the prompt, or with an omitted first
+	// item. Don't mistake either for a known prompt-free conversation.
+	return m.olderHistoryAvailable || (exchange.work[0] > 0 && m.messages[0].Type == types.MessageTypeHistoryPlaceholder)
 }

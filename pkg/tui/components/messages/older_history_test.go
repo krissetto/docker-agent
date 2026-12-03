@@ -79,6 +79,39 @@ func TestOlderHistoryPreservesReaderAnchorAndWork(t *testing.T) {
 	}
 }
 
+func TestOlderHistoryPrependRespectsLatestScrollIntent(t *testing.T) {
+	for _, repin := range []bool{false, true} {
+		t.Run(fmt.Sprintf("return-to-bottom=%t", repin), func(t *testing.T) {
+			ar := animation.NewRuntime()
+			m := NewScrollableView(ar, 88, 8, &service.SessionState{}).(*model)
+			t.Cleanup(func() { m.StopAnimations(); ar.Stop() })
+			prefix := session.New(session.WithID("s"))
+			for i := range 20 {
+				prefix.AddMessage(session.UserMessage(fmt.Sprintf("older question %d", i)))
+			}
+			tail := session.New(session.WithID("s"))
+			tail.AddMessage(session.UserMessage("most recent question"))
+			BeginHistoryReplay(m, PrepareReplay(tail), nil, len(prefix.Messages))
+			finishPreparedReplay(t, m)
+			SetOlderHistoryAvailable(m, true)
+			_ = m.View()
+			require.Zero(t, m.scrollOffset, "the loaded tail fits on screen")
+			request := m.scrollByWheel(-1)
+			require.IsType(t, OlderHistoryRequestedMsg{}, request())
+			if repin {
+				m.scrollToBottom()
+			}
+
+			PrependHistory(m, prefix, 0, nil, nil)
+			_ = m.View()
+			require.Equal(t, !repin, m.userHasScrolled)
+			if repin {
+				require.True(t, m.isAtBottom())
+			}
+		})
+	}
+}
+
 // This includes wire decode, prepared replay and first render, but not process/PTY startup.
 func BenchmarkSelectedHistoryFirstFrame(b *testing.B) {
 	for _, count := range []int{1600, 8000} {

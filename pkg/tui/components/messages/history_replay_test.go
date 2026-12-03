@@ -333,3 +333,44 @@ func TestHistoryReplayGeometryChangeAndShortCards(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoryReplayWorkModePreservesPinnedAndScrolledReader(t *testing.T) {
+	for _, scrolled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("scrolled=%t", scrolled), func(t *testing.T) {
+			ar := animation.NewRuntime()
+			m := NewScrollableView(ar, 80, 12, &service.SessionState{}).(*model)
+			t.Cleanup(func() { m.StopAnimations(); ar.Stop() })
+			m.SetCompactWorkLog(true)
+			BeginReplay(m, PrepareReplay(historyReplayFixture(50)), nil)
+			finishPreparedReplay(t, m)
+			require.True(t, HistoryPending(m))
+			if scrolled {
+				m.scrollPageUp()
+				m.selection.start(m.scrollOffset+1, 2)
+				m.selection.update(m.scrollOffset+2, 5)
+				m.selection.anchorTo()
+			}
+			body := func() string {
+				rows := strings.Split(ansi.Strip(m.View()), "\n")
+				for i, row := range rows {
+					rows[i] = ansi.Cut(row, 0, m.contentWidth())
+				}
+				return strings.Join(rows, "\n")
+			}
+			before := body()
+			for range 64 {
+				if !HistoryPending(m) {
+					break
+				}
+				runReplayCommand(m, ContinueHistory(m))
+				require.Equal(t, before, body(), "historical rows must not move the displayed text")
+				require.Equal(t, scrolled, m.userHasScrolled)
+				if scrolled {
+					require.Equal(t, m.scrollOffset+1, m.selection.startLine)
+					require.Equal(t, m.scrollOffset+2, m.selection.endLine)
+				}
+			}
+			require.False(t, HistoryPending(m))
+		})
+	}
+}

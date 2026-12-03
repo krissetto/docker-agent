@@ -423,6 +423,7 @@ type model struct {
 	segmentsRevision      uint64
 	lastFrameKey          transcriptFrameKey
 	lastFrameOutput       string
+	retainedReplayFrame   string
 
 	selection selectionState
 
@@ -1458,7 +1459,11 @@ func (m *model) openSelectedUserAttachment(index int) (layout.Model, tea.Cmd) {
 }
 
 func (m *model) View() string {
+	if m.replay != nil {
+		return m.retainedReplayFrame
+	}
 	if len(m.messages) == 0 {
+		m.retainedReplayFrame = ""
 		m.rewrapPending = false
 		return ""
 	}
@@ -1584,6 +1589,7 @@ func (m *model) finishFrame(frame transcriptFrameKey, output string) string {
 	// Retain only the immediately preceding frame: repeated View calls hit,
 	// while any intervening visual state is rendered rather than retained.
 	m.lastFrameKey, m.lastFrameOutput = frame, output
+	m.retainedReplayFrame = ""
 	return output
 }
 
@@ -2024,10 +2030,11 @@ const (
 
 func (m *model) scrollUp() {
 	m.cancelSentInputScroll()
+	m.settleScrollOrigin()
 	if m.scrollOffset > 0 {
 		m.userHasScrolled = true
 		m.bottomSlack = 0
-		m.setScrollOffset(max(0, m.scrollOffset-defaultScrollAmount))
+		m.scrollUpBy(defaultScrollAmount)
 	}
 }
 
@@ -2043,9 +2050,10 @@ func (m *model) scrollDown() tea.Cmd {
 
 func (m *model) scrollPageUp() {
 	m.cancelSentInputScroll()
+	m.settleScrollOrigin()
 	m.userHasScrolled = true
 	m.bottomSlack = 0
-	m.setScrollOffset(max(0, m.scrollOffset-m.bodyHeight()))
+	m.scrollUpBy(m.bodyHeight())
 }
 
 func (m *model) scrollPageDown() tea.Cmd {
@@ -2168,26 +2176,26 @@ func (m *model) scrollByWheel(delta int) tea.Cmd {
 	}
 	m.cancelSentInputScroll()
 	var cmd tea.Cmd
-	if delta > 0 {
-		requestedEnd := m.scrollOffset + m.height + delta*wheelScrollAmount*defaultScrollAmount
-		cmd = m.materializeDeferredTailForRange(m.scrollOffset, requestedEnd)
-	}
-
 	if delta < 0 {
-		cmd = tea.Batch(cmd, m.olderHistoryRequestAfterWheel(delta))
-	}
-	prevOffset := m.scrollOffset
-	m.setScrollOffset(m.scrollOffset + (delta * wheelScrollAmount * defaultScrollAmount))
-	if m.scrollOffset == prevOffset {
-		return cmd
-	}
-
-	if delta < 0 {
+		m.settleScrollOrigin()
+		cmd = m.olderHistoryRequestAfterWheel(delta)
+		if !m.scrollUpBy(-delta * wheelScrollAmount * defaultScrollAmount) {
+			return cmd
+		}
 		m.userHasScrolled = true
 		m.bottomSlack = 0
-	} else if m.isAtBottom() {
-		m.userHasScrolled = false
-		m.releaseDeferredWorkFold()
+	} else {
+		requestedEnd := m.scrollOffset + m.height + delta*wheelScrollAmount*defaultScrollAmount
+		cmd = m.materializeDeferredTailForRange(m.scrollOffset, requestedEnd)
+		prevOffset := m.scrollOffset
+		m.setScrollOffset(m.scrollOffset + (delta * wheelScrollAmount * defaultScrollAmount))
+		if m.scrollOffset == prevOffset {
+			return cmd
+		}
+		if m.isAtBottom() {
+			m.userHasScrolled = false
+			m.releaseDeferredWorkFold()
+		}
 	}
 	// The rows the reader scrolled to are laid out now, so the geometry a later
 	// hover or copy reads is the geometry this scroll left.
@@ -3098,6 +3106,12 @@ func (m *model) LoadFromSession(sess *session.Session, generatedMedia map[int][]
 }
 
 func (m *model) startSessionReplay(sess *session.Session, generatedMedia map[int][]types.AssistantMedia, toolResults map[string]string, firstPosition int) {
+	// Keep the last published viewport, never the partial rows built during replay.
+	if sess.ID == "" || sess.ID != m.backgroundSession {
+		m.retainedReplayFrame = ""
+	} else if m.lastFrameOutput != "" {
+		m.retainedReplayFrame = m.lastFrameOutput
+	}
 	m.backgroundSession = sess.ID
 	m.backgroundSource = nil
 	m.backgroundWatching, m.backgroundFetching = nil, nil

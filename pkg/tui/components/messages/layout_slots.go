@@ -927,6 +927,71 @@ func (m *model) layoutViewport() {
 	m.renderDirty = false
 }
 
+// A resize can be followed by input before View has applied its new bottom
+// placement or rewrapped the reader's saved content anchor.
+func (m *model) settleScrollOrigin() {
+	if m.replay == nil && (m.epochPending || m.layoutAnchor.pending) {
+		m.updateScrollState()
+	}
+}
+
+// Measure crossed slots from their bottom edge: the same upward gesture must
+// move the same number of rows whether the previous estimate grows or shrinks.
+func (m *model) scrollUpBy(steps int) bool {
+	if steps <= 0 || m.scrollOffset <= 0 {
+		return false
+	}
+	if m.legacyFacadeMode() || len(m.views) == 0 {
+		before := m.scrollOffset
+		m.setScrollOffset(max(0, m.scrollOffset-steps))
+		if m.scrollOffset != before {
+			m.layoutAnchor.hasCell = false
+		}
+		return m.scrollOffset != before
+	}
+	target := max(0, m.scrollOffset-steps)
+	if steps > max(1, m.height) {
+		// For a multi-screen jump measure only the estimated destination, not
+		// every intervening slot. Keep that slot even if its estimate shrinks.
+		slot, local := m.locate(target)
+		if slot < len(m.views) {
+			m.ensureSlotLines(slot)
+			target = m.slotOffset(slot) + min(local, max(0, m.geom.Height(slot)-1))
+		}
+	} else {
+		slot, local := m.locate(m.scrollOffset)
+		remaining := steps - local
+		for edge := m.slotOffset(slot); remaining > 0; {
+			target = 0
+			if edge <= 0 {
+				break
+			}
+			prev := m.geom.Find(edge - 1)
+			if prev < m.historyStart || prev >= len(m.views) || m.hiddenSlot(prev) {
+				break
+			}
+			m.ensureSlotLines(prev)
+			edge = m.slotOffset(prev)
+			remaining -= m.geom.Height(prev)
+			if remaining <= 0 {
+				target = edge - remaining
+			}
+		}
+	}
+	before := m.scrollOffset
+	m.setScrollOffset(target)
+	if m.scrollOffset == before {
+		m.CancelReferenceHover()
+		m.cancelImageClick()
+		m.invalidateView()
+	}
+	m.layoutAnchor.pending = false
+	m.layoutAnchor.notes = nil
+	m.layoutAnchor.hasCell = false
+	m.recordAnchorTop()
+	return true
+}
+
 // workRangeList materializes the range metadata of every work block: anchor,
 // block, first row and measured height. It walks every block, so no hot path
 // calls it. Layout, mouse, wheel, hover, copy and handoff resolve one block

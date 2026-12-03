@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -49,6 +50,25 @@ type dirEntry struct {
 	name string
 	path string
 	kind dirEntryKind
+}
+
+type workingDirBrowseLoadedMsg struct {
+	gen     uint64
+	dir     string
+	entries []dirEntry
+	err     error
+}
+
+type workingDirStoreLoadedMsg struct {
+	gen          uint64
+	recentDirs   []string
+	favoriteDirs []string
+}
+
+type workingDirFavoriteToggledMsg struct {
+	path  string
+	isFav bool
+	err   error
 }
 
 // truncatePath shortens a path to fit within maxLen, prefixing with "…" when truncated.
@@ -144,12 +164,17 @@ type workingDirPickerDialog struct {
 	browseSelected int
 	browseScroll   *scrollview.Model
 	browseErr      error
+	browseGen      uint64
+	browseCancel   context.CancelFunc
+	browseLoading  bool
+	loadBrowseDir  func(ctx context.Context, dir string) ([]dirEntry, error)
 
 	// Shared state
 	recentDirs   []string
 	favoriteDirs []string
 	favoriteSet  map[string]bool
 	tuiStore     *tuistate.Store
+	storeGen     uint64
 	keyMap       pickerKeyMap
 
 	// Tab click regions (recomputed each render)
@@ -174,13 +199,6 @@ func NewWorkingDirPickerDialog(ctx context.Context, recentDirs, favoriteDirs []s
 	ti.SetWidth(dirPickerMinWidth)
 
 	cwd := sessionWorkingDir
-	if cwd == "" {
-		var err error
-		cwd, err = os.Getwd()
-		if err != nil {
-			cwd = "."
-		}
-	}
 
 	favSet := make(map[string]bool, len(favoriteDirs))
 	for _, d := range favoriteDirs {
@@ -200,25 +218,26 @@ func NewWorkingDirPickerDialog(ctx context.Context, recentDirs, favoriteDirs []s
 	recentScrollView := base.newScrollview(scrollview.WithReserveScrollbarSpace(true))
 	browseScrollView := base.newScrollview(scrollview.WithReserveScrollbarSpace(true))
 	d := &workingDirPickerDialog{
-		BaseDialog:   base,
-		ctx:          func() context.Context { return context.WithoutCancel(ctx) },
-		textInput:    ti,
-		section:      sectionBrowse,
-		currentDir:   cwd,
-		recentDirs:   filteredRecent,
-		favoriteDirs: favoriteDirs,
-		favoriteSet:  favSet,
-		tuiStore:     store,
-		keyMap:       defaultPickerKeyMap(),
-		pinnedScroll: pinnedScrollView,
-		recentScroll: recentScrollView,
-		browseScroll: browseScrollView,
+		BaseDialog:    base,
+		ctx:           func() context.Context { return context.WithoutCancel(ctx) },
+		textInput:     ti,
+		section:       sectionBrowse,
+		currentDir:    cwd,
+		loadBrowseDir: readBrowseSubdirs,
+		recentDirs:    filteredRecent,
+		favoriteDirs:  favoriteDirs,
+		favoriteSet:   favSet,
+		tuiStore:      store,
+		keyMap:        defaultPickerKeyMap(),
+		pinnedScroll:  pinnedScrollView,
+		recentScroll:  recentScrollView,
+		browseScroll:  browseScrollView,
 	}
 
 	d.bodyScroll = d.activeScrollview()
 	d.rebuildPinnedEntries()
 	d.rebuildRecentEntries()
-	d.loadBrowseDirectory()
+	d.resetBrowseEntriesForDir(cwd)
 
 	return d
 }
@@ -260,62 +279,140 @@ func (d *workingDirPickerDialog) rebuildRecentEntries() {
 	}
 }
 
-func (d *workingDirPickerDialog) loadBrowseDirectory() {
-	d.browseEntries = nil
-	d.browseFiltered = nil
-	d.browseSelected = 0
-	d.browseErr = nil
-	d.browseScroll.SetScrollOffset(0)
-
-	// Current directory entry (select to use)
-	d.browseEntries = append(d.browseEntries, dirEntry{
-		name: d.currentDir,
-		path: d.currentDir,
+func (d *workingDirPickerDialog) baseBrowseEntries(dir string) []dirEntry {
+	if dir == "" {
+		return nil
+	}
+	entries := []dirEntry{{
+		name: dir,
+		path: dir,
 		kind: entryUseThisDir,
-	})
-
-	if filepath.Dir(d.currentDir) != d.currentDir {
-		d.browseEntries = append(d.browseEntries, dirEntry{
+	}}
+	if filepath.Dir(dir) != dir {
+		entries = append(entries, dirEntry{
 			name: "..",
-			path: filepath.Dir(d.currentDir),
+			path: filepath.Dir(dir),
 			kind: entryParentDir,
 		})
 	}
+	return entries
+}
 
-	var shouldIgnore func(string) bool
-	if vcsMatcher, err := fsx.NewVCSMatcher(d.currentDir); err == nil && vcsMatcher != nil {
-		shouldIgnore = vcsMatcher.ShouldIgnore
+func (d *workingDirPickerDialog) resetBrowseEntriesForDir(dir string) {
+	d.browseEntries = d.baseBrowseEntries(dir)
+	d.browseFiltered = d.browseEntries
+	d.browseSelected = 0
+	d.browseErr = nil
+	d.browseLoading = true
+	d.browseScroll.SetScrollOffset(0)
+}
+
+func (d *workingDirPickerDialog) startBrowseLoadCmd(dir string) tea.Cmd {
+	if d.browseCancel != nil {
+		d.browseCancel()
+		d.browseCancel = nil
+	}
+	d.browseGen++
+	gen := d.browseGen
+	loadCtx, cancel := context.WithCancel(d.ctx())
+	d.browseCancel = cancel
+	loader := d.loadBrowseDir
+	if loader == nil {
+		loader = readBrowseSubdirs
 	}
 
-	dirEntries, err := os.ReadDir(d.currentDir)
+	return func() tea.Msg {
+		if err := loadCtx.Err(); err != nil {
+			return workingDirBrowseLoadedMsg{gen: gen, dir: dir, err: err}
+		}
+		resolvedDir := dir
+		if resolvedDir == "" {
+			var err error
+			resolvedDir, err = os.Getwd()
+			if err != nil {
+				resolvedDir = "."
+			}
+		}
+		entries, err := loader(loadCtx, resolvedDir)
+		return workingDirBrowseLoadedMsg{gen: gen, dir: resolvedDir, entries: entries, err: err}
+	}
+}
+
+func readBrowseSubdirs(ctx context.Context, dir string) ([]dirEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	var shouldIgnore func(string, bool) bool
+	if vcsMatcher, err := fsx.NewShallowVCSMatcher(dir); err == nil && vcsMatcher != nil {
+		shouldIgnore = vcsMatcher.ShouldIgnoreEntry
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	dirEntries, err := os.ReadDir(dir)
 	if err != nil {
-		d.browseErr = err
-		d.browseFiltered = d.browseEntries
-		return
+		return nil, err
 	}
 
+	entries := make([]dirEntry, 0, len(dirEntries))
 	for _, entry := range dirEntries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
 		if !entry.IsDir() {
 			continue
 		}
-		fullPath := filepath.Join(d.currentDir, entry.Name())
-		if shouldIgnore != nil && shouldIgnore(fullPath) {
+		fullPath := filepath.Join(dir, entry.Name())
+		if shouldIgnore != nil && shouldIgnore(fullPath, true) {
 			continue
 		}
-		d.browseEntries = append(d.browseEntries, dirEntry{
+		entries = append(entries, dirEntry{
 			name: entry.Name() + "/",
 			path: fullPath,
 			kind: entryDir,
 		})
 	}
-
-	d.browseFiltered = d.browseEntries
+	return entries, nil
 }
 
-func (d *workingDirPickerDialog) Init() tea.Cmd { return nil }
+func (d *workingDirPickerDialog) loadStoreDirsCmd() tea.Cmd {
+	if d.tuiStore == nil {
+		return nil
+	}
+	store := d.tuiStore
+	ctx := d.ctx()
+	gen := d.storeGen
+	return func() tea.Msg {
+		recentDirs, _ := store.GetRecentDirs(ctx, 10)
+		favoriteDirs, _ := store.GetFavoriteDirs(ctx)
+		return workingDirStoreLoadedMsg{
+			gen:          gen,
+			recentDirs:   recentDirs,
+			favoriteDirs: favoriteDirs,
+		}
+	}
+}
+
+func (d *workingDirPickerDialog) Init() tea.Cmd {
+	cmds := []tea.Cmd{d.startBrowseLoadCmd(d.currentDir)}
+	if cmd := d.loadStoreDirsCmd(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	return tea.Batch(cmds...)
+}
+
+func (d *workingDirPickerDialog) Cleanup() {
+	if d.browseCancel != nil {
+		d.browseCancel()
+		d.browseCancel = nil
+	}
+}
 
 func (d *workingDirPickerDialog) Update(msg tea.Msg) (layout.Model, tea.Cmd) {
 	if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft {
@@ -342,6 +439,45 @@ func (d *workingDirPickerDialog) Update(msg tea.Msg) (layout.Model, tea.Cmd) {
 	}
 
 	switch msg := msg.(type) {
+	case workingDirBrowseLoadedMsg:
+		if msg.gen != d.browseGen || (d.currentDir != "" && msg.dir != d.currentDir) {
+			return d, nil
+		}
+		if d.currentDir == "" {
+			d.currentDir = msg.dir
+			d.recentDirs = removeFromSlice(d.recentDirs, d.currentDir)
+			d.rebuildRecentEntries()
+		}
+		d.browseLoading = false
+		if msg.err != nil {
+			if !errors.Is(msg.err, context.Canceled) {
+				d.browseErr = msg.err
+			}
+			d.renderBody(true)
+			return d, nil
+		}
+		d.browseErr = nil
+		d.browseEntries = append(d.baseBrowseEntries(d.currentDir), msg.entries...)
+		d.filterBrowseEntries()
+		d.renderBody(true)
+		return d, nil
+
+	case workingDirStoreLoadedMsg:
+		if msg.gen != d.storeGen {
+			return d, nil
+		}
+		d.applyStoreDirs(msg.recentDirs, msg.favoriteDirs)
+		d.renderBody(true)
+		return d, nil
+
+	case workingDirFavoriteToggledMsg:
+		if msg.err != nil {
+			return d, nil
+		}
+		d.applyFavoriteToggle(msg.path, msg.isFav)
+		d.renderBody(true)
+		return d, nil
+
 	case tea.WindowSizeMsg:
 		cmd := d.SetSize(msg.Width, msg.Height)
 		return d, cmd
@@ -401,7 +537,7 @@ func (d *workingDirPickerDialog) Update(msg tea.Msg) (layout.Model, tea.Cmd) {
 
 		case key.Matches(msg, key.NewBinding(key.WithKeys("ctrl+p"))):
 			if d.pinHelpLabel() != "" {
-				d.toggleFavorite()
+				return d, d.toggleFavorite()
 			}
 			return d, nil
 
@@ -495,8 +631,8 @@ func (d *workingDirPickerDialog) handleSelection() tea.Cmd {
 		case entryParentDir, entryDir:
 			d.currentDir = entry.path
 			d.textInput.SetValue("")
-			d.loadBrowseDirectory()
-			return nil
+			d.resetBrowseEntriesForDir(entry.path)
+			return d.startBrowseLoadCmd(entry.path)
 		}
 	}
 
@@ -506,23 +642,54 @@ func (d *workingDirPickerDialog) handleSelection() tea.Cmd {
 	)
 }
 
-func (d *workingDirPickerDialog) toggleFavorite() {
+func (d *workingDirPickerDialog) applyStoreDirs(recentDirs, favoriteDirs []string) {
+	favSet := make(map[string]bool, len(favoriteDirs))
+	for _, dir := range favoriteDirs {
+		favSet[dir] = true
+	}
+
+	var filteredRecent []string
+	for _, dir := range recentDirs {
+		if dir != "" && !favSet[dir] && dir != d.currentDir {
+			filteredRecent = append(filteredRecent, dir)
+		}
+	}
+
+	d.favoriteDirs = favoriteDirs
+	d.favoriteSet = favSet
+	d.recentDirs = filteredRecent
+	d.rebuildPinnedEntries()
+	d.rebuildRecentEntries()
+}
+
+func (d *workingDirPickerDialog) toggleFavorite() tea.Cmd {
 	if d.tuiStore == nil {
-		return
+		return nil
 	}
 	togglePath, ok := d.selectedTogglePath()
 	if !ok {
-		return
+		return nil
 	}
 
-	isFav, err := d.tuiStore.ToggleFavoriteDir(d.ctx(), togglePath)
-	if err != nil {
-		return
+	d.storeGen++
+	store := d.tuiStore
+	ctx := d.ctx()
+	return func() tea.Msg {
+		isFav, err := store.ToggleFavoriteDir(ctx, togglePath)
+		return workingDirFavoriteToggledMsg{
+			path:  togglePath,
+			isFav: isFav,
+			err:   err,
+		}
 	}
+}
 
+func (d *workingDirPickerDialog) applyFavoriteToggle(togglePath string, isFav bool) {
 	if isFav {
-		d.favoriteSet[togglePath] = true
-		d.favoriteDirs = append(d.favoriteDirs, togglePath)
+		if !d.favoriteSet[togglePath] {
+			d.favoriteSet[togglePath] = true
+			d.favoriteDirs = append(d.favoriteDirs, togglePath)
+		}
 		d.recentDirs = removeFromSlice(d.recentDirs, togglePath)
 	} else {
 		delete(d.favoriteSet, togglePath)
@@ -593,7 +760,7 @@ func (d *workingDirPickerDialog) handleMouseClick(msg tea.MouseClickMsg) (layout
 	if d.isStarClick(msg.X, entryIdx) {
 		d.setSelected(entryIdx)
 		if d.pinHelpLabel() != "" {
-			d.toggleFavorite()
+			return d, d.toggleFavorite()
 		}
 		return d, nil
 	}
