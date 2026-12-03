@@ -1,7 +1,6 @@
 package kit_test
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,14 +14,10 @@ import (
 	"github.com/docker/docker-agent/pkg/environment"
 	"github.com/docker/docker-agent/pkg/hooks"
 	"github.com/docker/docker-agent/pkg/hooks/builtins"
-	"github.com/docker/docker-agent/pkg/model/provider"
-	"github.com/docker/docker-agent/pkg/model/provider/options"
 	"github.com/docker/docker-agent/pkg/modelsdev"
 	"github.com/docker/docker-agent/pkg/skills"
 	"github.com/docker/docker-agent/pkg/teamloader"
-	"github.com/docker/docker-agent/pkg/tools/builtin/filesystem"
-	"github.com/docker/docker-agent/pkg/tools/builtin/shell"
-	"github.com/docker/docker-agent/pkg/tools/builtin/todo"
+	"github.com/docker/docker-agent/pkg/teamloader/defaults"
 )
 
 func TestKitContextAndSkillsDiscovery(t *testing.T) {
@@ -79,23 +74,16 @@ func TestKitContextAndSkillsDiscovery(t *testing.T) {
 		assert.Equal(t, "shared", loaded[0].Name)
 		assert.Equal(t, skillPath, loaded[0].FilePath)
 	}
-	// Exercise the real team loader/tool filters with an inert provider factory:
-	// no credentials, model requests, or real-home discovery are involved.
-	store, err := modelsdev.NewStore(modelsdev.WithCache(filepath.Join(home, "catalog.json")), modelsdev.WithKnownProvider(func(string) bool { return false }))
-	require.NoError(t, err)
-	inert := func(context.Context, *latest.ModelConfig, environment.Provider, ...options.Opt) (provider.Provider, error) {
-		return nil, nil
-	}
+	// Build the production toolsets and providers without making any model calls.
+	store := modelsdev.NewDatabaseStore(modelsdev.EmbeddedSnapshot())
+	loadOpts := defaults.Opts()
 	team, err := teamloader.Load(t.Context(), config.NewBytesSource("hackerspace.yaml", teamYAML), &config.RuntimeConfig{
 		Config:                 config.Config{WorkingDir: workspace, GlobalHooks: globalHooks},
-		EnvProviderForTests:    environment.NewMapEnvProvider(map[string]string{"OPENAI_API_KEY": "fixture", "ANTHROPIC_API_KEY": "fixture"}),
+		EnvProviderForTests:    environment.NewMapEnvProvider(map[string]string{"OPENAI_API_KEY": "fixture", "ANTHROPIC_API_KEY": "fixture", "GOOGLE_API_KEY": "fixture"}),
 		ModelsDevStoreOverride: store,
-	}, teamloader.WithProviderRegistry(provider.NewRegistry(map[string]provider.Factory{"openai": inert, "anthropic": inert})),
-		teamloader.WithToolsetRegistry(teamloader.NewToolsetRegistry(map[string]teamloader.ToolsetCreator{
-			"filesystem": filesystem.Creator, "shell": shell.Creator, "todo": teamloader.CreatorFromToolset(todo.CreateToolSet),
-		})))
+	}, loadOpts...)
 	require.NoError(t, err)
-	defer team.StopToolSets(t.Context())
+	defer func() { assert.NoError(t, team.StopToolSets(t.Context())) }()
 	for _, authored := range realCfg.Agents {
 		name := authored.Name
 		a, err := team.Agent(name)
@@ -125,6 +113,17 @@ func TestKitContextAndSkillsDiscovery(t *testing.T) {
 			assert.NotContains(t, names, "run_skill")
 		}
 		assert.Equal(t, hasToolset(authored, "filesystem"), slices.Contains(names, "read_file"))
+		assert.Contains(t, names, "search_chat_history")
+		assert.Equal(t, authored.Recall != nil, slices.Contains(names, "recall_memory"))
+		recall := a.Recall()
+		require.NotNil(t, recall)
+		assert.True(t, recall.IndexChatHistory)
+		if authored.Recall != nil {
+			require.NotNil(t, recall.ExtractionModel)
+			require.NotNil(t, recall.EmbeddingModel)
+			assert.Equal(t, "anthropic/claude-haiku-5-5", recall.ExtractionModel.ID().String())
+			assert.Equal(t, "openai/text-embedding-3-small", recall.EmbeddingModel.ID().String())
+		}
 	}
 	// Synthetic root/dev-team team keeps the exact per-agent expectations.
 	synthYAML := "agents:\n  root:\n    model: openai/example\n    skills: true\n    subagents:\n      - agent: dev-team\n"
@@ -134,10 +133,7 @@ func TestKitContextAndSkillsDiscovery(t *testing.T) {
 		Config:                 config.Config{WorkingDir: workspace, GlobalHooks: globalHooks},
 		EnvProviderForTests:    environment.NewMapEnvProvider(map[string]string{"OPENAI_API_KEY": "fixture", "ANTHROPIC_API_KEY": "fixture"}),
 		ModelsDevStoreOverride: store,
-	}, teamloader.WithProviderRegistry(provider.NewRegistry(map[string]provider.Factory{"openai": inert, "anthropic": inert})),
-		teamloader.WithToolsetRegistry(teamloader.NewToolsetRegistry(map[string]teamloader.ToolsetCreator{
-			"filesystem": filesystem.Creator, "shell": shell.Creator, "todo": teamloader.CreatorFromToolset(todo.CreateToolSet),
-		})))
+	}, loadOpts...)
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, synthetic.StopToolSets(t.Context())) }()
 	for _, name := range []string{"root", "dev-team"} {

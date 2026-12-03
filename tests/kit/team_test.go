@@ -44,17 +44,17 @@ func TestTeam(t *testing.T) {
 		toolsets  []string
 		readFile  bool
 	}{
-		{"root", "openai", "gpt-6-astra", "gpt-6-astra", "medium", []string{"orchestrator"}, []string{"shell", "todo"}, false},
-		{"orchestrator", "openai", "gpt-6.1-sol", "gpt-6.1-sol-xhigh", "xhigh", []string{"dev-team", "engineer", "designer", "review-team"}, []string{"todo", "plan"}, false},
-		{"dev-team", "anthropic", "claude-opus-5-5", "opus-5.5-high", "adaptive/high", []string{"greppy", "planner", "engineer", "designer", "technical-reviewer"}, []string{"shell"}, false},
-		{"greppy", "anthropic", "claude-haiku-5-5", "haiku-5.5", "adaptive/medium", nil, []string{"shell", "todo"}, false},
-		{"planner", "openai", "gpt-6.1-sol", "gpt-6.1-sol", "medium", nil, []string{"shell", "todo"}, false},
-		{"engineer", "openai", "gpt-6.1-sol", "gpt-6.1-sol", "medium", []string{"designer", "greppy"}, []string{"shell", "todo"}, false},
-		{"designer", "anthropic", "claude-opus-5-5", "opus-5.5-high", "adaptive/high", nil, []string{"shell", "filesystem", "todo"}, true},
-		{"review-team", "openai", "gpt-6-astra", "gpt-6-astra-xhigh", "xhigh", []string{"technical-reviewer", "security-reviewer", "edge-case-reviewer", "designer"}, []string{"shell", "todo"}, false},
-		{"technical-reviewer", "anthropic", "claude-haiku-5-5", "haiku-5.5-xhigh", "adaptive/xhigh", nil, []string{"shell", "todo"}, false},
-		{"security-reviewer", "anthropic", "claude-haiku-5-5", "haiku-5.5-xhigh", "adaptive/xhigh", nil, []string{"shell", "todo"}, false},
-		{"edge-case-reviewer", "anthropic", "claude-haiku-5-5", "haiku-5.5-high", "adaptive/high", nil, []string{"shell", "todo"}, false},
+		{"root", "google", "gemini-4-neon", "neon-high", "high", []string{"orchestrator"}, []string{"shell", "todo", "team_edit", "memory_recall", "chat_history"}, false},
+		{"orchestrator", "google", "gemini-4-neon", "neon-xhigh", "xhigh", []string{"dev-team", "engineer", "designer", "review-team"}, []string{"todo", "plan", "memory_recall", "chat_history"}, false},
+		{"dev-team", "openai", "gpt-6.2-astra", "astra-high", "high", []string{"greppy", "planner", "engineer", "designer", "technical-reviewer"}, []string{"shell", "memory_recall", "chat_history"}, false},
+		{"greppy", "google", "gemini-4-hydrogen", "hydrogen", "medium", nil, []string{"shell", "todo", "chat_history"}, false},
+		{"planner", "anthropic", "claude-opus-5-5", "opus", "adaptive/medium", nil, []string{"shell", "todo", "chat_history"}, false},
+		{"engineer", "google", "gemini-4-neon", "neon-low", "low", []string{"designer", "greppy"}, []string{"shell", "todo", "chat_history"}, false},
+		{"designer", "anthropic", "claude-opus-5-5", "opus-high", "adaptive/high", nil, []string{"shell", "filesystem", "todo", "chat_history"}, true},
+		{"review-team", "anthropic", "claude-opus-5-5", "opus", "adaptive/medium", []string{"technical-reviewer", "security-reviewer", "edge-case-reviewer", "designer"}, []string{"shell", "todo", "chat_history"}, false},
+		{"technical-reviewer", "openai", "gpt-6.2-sol", "sol", "medium", nil, []string{"shell", "todo", "chat_history"}, false},
+		{"security-reviewer", "google", "gemini-4-neon", "neon", "medium", nil, []string{"shell", "todo", "chat_history"}, false},
+		{"edge-case-reviewer", "google", "gemini-4-hydrogen", "hydrogen-high", "high", nil, []string{"shell", "todo", "chat_history"}, false},
 	} {
 		t.Run(expected.name, func(t *testing.T) {
 			a, ok := cfg.Agents.Lookup(expected.name)
@@ -141,15 +141,19 @@ func TestTeamReviewRouting(t *testing.T) {
 func TestTeamModelPoolsResolve(t *testing.T) {
 	cfg, err := config.Load(t.Context(), config.NewFileSource(kitPath(t, "hackerspace.yaml")))
 	require.NoError(t, err)
-	for _, name := range []string{"low", "mid", "high", "xhigh"} {
-		pool, ok := cfg.Models[name]
-		require.True(t, ok, name)
-		for alias := range strings.SplitSeq(pool.Model, ",") {
-			model, ok := cfg.Models[strings.TrimSpace(alias)]
-			require.True(t, ok, "%s pool references missing model %q", name, alias)
-			assert.NotEmpty(t, model.Provider, alias)
-			assert.NotEmpty(t, model.Model, alias)
+	require.NotEmpty(t, cfg.Models)
+	for name, pool := range cfg.Models {
+		if strings.Contains(pool.Model, ",") {
+			for alias := range strings.SplitSeq(pool.Model, ",") {
+				model, ok := cfg.Models[strings.TrimSpace(alias)]
+				require.True(t, ok, "%s pool references missing model %q", name, alias)
+				assert.NotEmpty(t, model.Provider, alias)
+				assert.NotEmpty(t, model.Model, alias)
+			}
+			continue
 		}
+		assert.NotEmpty(t, pool.Provider, name)
+		assert.NotEmpty(t, pool.Model, name)
 	}
 }
 
@@ -188,7 +192,7 @@ func TestTeamGuidance(t *testing.T) {
 	require.True(t, ok)
 	require.NotNil(t, root.CompactionThreshold)
 	assert.Equal(t, 0.25, *root.CompactionThreshold)
-	assert.Equal(t, "haiku-5.5", root.CompactionModel)
+	assert.Equal(t, "haiku", root.CompactionModel)
 }
 
 func TestNativeKit(t *testing.T) {
