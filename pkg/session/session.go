@@ -190,6 +190,10 @@ type Item struct {
 	// and not persisted: after a reload the sub-session no longer emits
 	// events, so it must count as embedded (see EmbeddedSubSessionCost).
 	liveAttached bool
+
+	// recallPin is a pending recall pin applied atomically with this
+	// compaction summary (see WithRecallPin). Never persisted on the item.
+	recallPin *RecallPin
 }
 
 // IsMessage returns true if this item contains a message
@@ -466,6 +470,10 @@ type Session struct {
 	// InstructionContext keeps the cache-stable snapshot and chronological
 	// updates for dynamic system context.
 	InstructionContext *InstructionContextState `json:"instruction_context,omitempty"`
+	// RecallPins freezes recalled memory into the prompt prefix per agent and
+	// compaction epoch. Runtime-captured only and persisted with execution
+	// settings; never accepted from or sent to clients.
+	RecallPins []RecallPin `json:"-"`
 	// AsyncSubagent marks a session created by spawn_subagent. The runtime
 	// reconstructs it from subagent topology rather than a child database column.
 	AsyncSubagent bool `json:"async_subagent,omitempty"`
@@ -1051,10 +1059,21 @@ func (s *Session) PromotePendingUserMessage(position int) bool {
 // stable turn correlation. Unlike a remembered slice position, the turn ID
 // remains valid when an earlier FIFO promotion moves pending items.
 func (s *Session) PromotePendingUserMessageByTurnID(turnID string) bool {
+	return s.PromotePendingInputWithID(turnID, 0)
+}
+
+// PromotePendingInputWithID also publishes the durable row receipt when the
+// input was written separately from the live session (e.g. child admission).
+func (s *Session) PromotePendingInputWithID(turnID string, rowID int64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for position, item := range s.Messages {
 		if item.Message != nil && item.Message.Pending && item.Message.TurnID == turnID {
+			if rowID > 0 {
+				persisted := *item.Message
+				persisted.ID = rowID
+				s.Messages[position].Message = &persisted
+			}
 			return s.promotePendingUserMessageLocked(position)
 		}
 	}
@@ -1219,6 +1238,7 @@ func (s *Session) applyCompaction(inputTokens, outputTokens int64, resultingCost
 }
 
 func (s *Session) applyCompactionLocked(inputTokens, outputTokens int64, resultingCost float64, item Item) {
+	item = s.takeRecallPinLocked(item)
 	s.InputTokens = inputTokens
 	s.OutputTokens = outputTokens
 	s.Cost = resultingCost
@@ -2673,6 +2693,11 @@ func (s *Session) getMessages(a *agent.Agent, includeInstructionContext bool, pr
 	var messages []chat.Message
 	messages = append(messages, invariantMessages...)
 	messages = append(messages, instructionInitial...)
+	// The recall pin is frozen per agent and compaction epoch, so it shares
+	// the session-scoped cache checkpoint in every prompt mode.
+	if recall := s.recallPinContent(a, len(items)); strings.TrimSpace(recall) != "" {
+		messages = append(messages, chat.Message{Role: chat.MessageRoleSystem, Content: recall})
+	}
 	markLastMessageAsCacheControl(messages)
 	// extraSystemMessages are caller-supplied transient system messages
 	// (e.g. turn_start hook output) inserted after the invariant cache

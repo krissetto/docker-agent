@@ -5,10 +5,13 @@
 package toolsets
 
 import (
+	"github.com/docker/docker-agent/pkg/config/latest"
 	"github.com/docker/docker-agent/pkg/teamloader"
+	"github.com/docker/docker-agent/pkg/tools"
 	"github.com/docker/docker-agent/pkg/tools/a2a"
 	agenttool "github.com/docker/docker-agent/pkg/tools/builtin/agent"
 	"github.com/docker/docker-agent/pkg/tools/builtin/api"
+	"github.com/docker/docker-agent/pkg/tools/builtin/chathistory"
 	"github.com/docker/docker-agent/pkg/tools/builtin/environment"
 	"github.com/docker/docker-agent/pkg/tools/builtin/fetch"
 	filetool "github.com/docker/docker-agent/pkg/tools/builtin/file"
@@ -22,6 +25,7 @@ import (
 	"github.com/docker/docker-agent/pkg/tools/builtin/openurl"
 	"github.com/docker/docker-agent/pkg/tools/builtin/plan"
 	"github.com/docker/docker-agent/pkg/tools/builtin/rag"
+	"github.com/docker/docker-agent/pkg/tools/builtin/recallmemory"
 	"github.com/docker/docker-agent/pkg/tools/builtin/scheduler"
 	"github.com/docker/docker-agent/pkg/tools/builtin/sessioncontext"
 	"github.com/docker/docker-agent/pkg/tools/builtin/shell"
@@ -45,29 +49,33 @@ func DefaultToolsetCreators() map[string]teamloader.ToolsetCreator {
 		"a2a":               a2a.Creator,
 		"api":               api.Creator,
 		"background_agents": teamloader.Creator(agenttool.CreateToolSet),
-		"environment":       teamloader.Creator(environment.CreateToolSet),
-		"fetch":             fetch.Creator,
-		"file":              filetool.Creator,
-		"filesystem":        filesystem.Creator,
-		"git":               gittool.Creator,
-		"lsp":               lsp.Creator,
-		"mcp":               mcp.Creator,
-		"mcp_catalog":       teamloader.CreatorFromToolset(mcpcatalog.CreateToolSet),
-		"memory":            memory.Creator,
-		"model_picker":      teamloader.CreatorFromToolset(modelpicker.CreateToolSet),
-		"open_url":          openurl.Creator,
-		"openapi":           openapi.Creator,
-		"plan":              teamloader.Creator(plan.CreateToolSet),
-		"rag":               rag.Creator,
-		"scheduler":         teamloader.Creator(scheduler.CreateToolSet),
-		"script":            shell.ScriptCreator,
-		"session_context":   teamloader.Creator(sessioncontext.CreateToolSet),
-		"shell":             shell.Creator,
-		"tasks":             tasks.Creator,
-		"think":             teamloader.Creator(think.CreateToolSet),
-		"team_edit":         teamedit.Creator,
-		"todo":              teamloader.CreatorFromToolset(todo.CreateToolSet),
-		"user_prompt":       teamloader.Creator(userprompt.CreateToolSet),
-		"webhook":           webhook.Creator,
+		"chat_history": teamloader.CreatorFromToolset(func(cfg latest.Toolset) (tools.ToolSet, error) {
+			return chathistory.New(cfg.CrossThread), nil
+		}),
+		"environment":     teamloader.Creator(environment.CreateToolSet),
+		"fetch":           fetch.Creator,
+		"file":            filetool.Creator,
+		"filesystem":      filesystem.Creator,
+		"git":             gittool.Creator,
+		"lsp":             lsp.Creator,
+		"mcp":             mcp.Creator,
+		"mcp_catalog":     teamloader.CreatorFromToolset(mcpcatalog.CreateToolSet),
+		"memory":          memory.Creator,
+		"memory_recall":   teamloader.Creator(recallmemory.CreateToolSet),
+		"model_picker":    teamloader.CreatorFromToolset(modelpicker.CreateToolSet),
+		"open_url":        openurl.Creator,
+		"openapi":         openapi.Creator,
+		"plan":            teamloader.Creator(plan.CreateToolSet),
+		"rag":             rag.Creator,
+		"scheduler":       teamloader.Creator(scheduler.CreateToolSet),
+		"script":          shell.ScriptCreator,
+		"session_context": teamloader.Creator(sessioncontext.CreateToolSet),
+		"shell":           shell.Creator,
+		"tasks":           tasks.Creator,
+		"think":           teamloader.Creator(think.CreateToolSet),
+		"team_edit":       teamedit.Creator,
+		"todo":            teamloader.CreatorFromToolset(todo.CreateToolSet),
+		"user_prompt":     teamloader.Creator(userprompt.CreateToolSet),
+		"webhook":         webhook.Creator,
 	}
 }

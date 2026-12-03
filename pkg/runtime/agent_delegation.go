@@ -284,7 +284,15 @@ func newSubSession(parent *session.Session, cfg SubSessionConfig, childAgent *ag
 }
 
 func (r *LocalRuntime) admitDelegatedSession(parent *session.Session, caller string, child *session.Session, target *agent.Agent) error {
+	return r.admitDelegatedSessionContext(r.lifetime(), parent, caller, child, target)
+}
+
+func (r *LocalRuntime) admitDelegatedSessionContext(ctx context.Context, parent *session.Session, caller string, child *session.Session, target *agent.Agent) error {
 	child.AsyncSubagent = true
+	// A fresh delegated child pins only its own agent's recall for its own
+	// workspace/thread scope before admission persists it. Task text and the
+	// parent's pin never enter it.
+	r.captureInitialRecallPinForAgent(ctx, child, target)
 	id, err := r.subagents.admitChild(parent, caller, child, target, subagent.AllowedSubagent{Agent: target.Name(), Description: target.Description()}, "", true)
 	if err == nil {
 		r.subagents.mu.Lock()
@@ -379,7 +387,7 @@ func (r *LocalRuntime) runForwarding(ctx context.Context, parent *session.Sessio
 	}
 
 	s := newSubSession(parent, req.SubSessionConfig, child)
-	if err := r.admitDelegatedSession(parent, callerAgent.Name(), s, child); err != nil {
+	if err := r.admitDelegatedSessionContext(ctx, parent, callerAgent.Name(), s, child); err != nil {
 		return tools.ResultError(err.Error()), nil
 	}
 
@@ -445,7 +453,7 @@ func (r *LocalRuntime) runCollecting(ctx context.Context, parent *session.Sessio
 	}
 	r.subagents.ensureRoot(parent, callerAgent.Name())
 	s := newSubSession(parent, cfg, child)
-	if err := r.admitDelegatedSession(parent, callerAgent.Name(), s, child); err != nil {
+	if err := r.admitDelegatedSessionContext(ctx, parent, callerAgent.Name(), s, child); err != nil {
 		return &agenttool.RunResult{ErrMsg: err.Error()}
 	}
 	return r.runCollectingSession(ctx, parent, s, child, onContent)

@@ -236,6 +236,9 @@ func (r *LocalRuntime) doCompact(ctx context.Context, sess *session.Session, a *
 		Usage:          summaryUsage(result),
 		Compaction:     result.Compaction,
 	}
+	// The new epoch rewrites the prompt prefix anyway, so this is the one
+	// cache-neutral moment to refresh recall; it commits with the summary.
+	item = r.withCompactionRecallPin(ctx, sess, a, item)
 	if err := r.persistCompactionEffect(ctx, sess, result.InputTokens, item); err != nil {
 		slog.ErrorContext(ctx, "Failed to persist session compaction", "session_id", sess.ID, "error", err)
 		events.Emit(ErrorForSession(sess.ID, fmt.Sprintf("Failed to persist session compaction: %v", err)))

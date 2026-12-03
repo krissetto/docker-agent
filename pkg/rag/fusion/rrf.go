@@ -3,7 +3,6 @@ package fusion
 import (
 	"cmp"
 	"log/slog"
-	"slices"
 	"strconv"
 
 	"github.com/docker/docker-agent/pkg/rag/database"
@@ -65,59 +64,26 @@ func (rrf *ReciprocalRankFusion) Fuse(strategyResults map[string][]database.Sear
 		}
 	}
 
-	// Calculate RRF scores for each unique document
-	docScores := make(map[string]*fusedDocument)
-
-	for strategyName, results := range strategyResults {
-		for rank, result := range results {
-			docID := result.Document.SourcePath + "_" + strconv.Itoa(result.Document.ChunkIndex)
-
-			if _, exists := docScores[docID]; !exists {
-				docScores[docID] = &fusedDocument{
-					Document:       result.Document,
-					StrategyScores: make(map[string]float64),
-					StrategyRanks:  make(map[string]int),
-					FusionScore:    0,
-				}
-			}
-
-			// RRF formula: 1 / (k + rank)
-			// rank starts at 1 for the first result
-			rrfScore := 1.0 / float64(rrf.k+rank+1)
-
-			docScores[docID].FusionScore += rrfScore
-			docScores[docID].StrategyScores[strategyName] = result.Similarity
-			docScores[docID].StrategyRanks[strategyName] = rank + 1
-		}
-	}
-
-	// Convert map to slice and sort by fusion score
-	fusedDocs := make([]*fusedDocument, 0, len(docScores))
-	for _, doc := range docScores {
-		fusedDocs = append(fusedDocs, doc)
-	}
-
-	slices.SortFunc(fusedDocs, func(a, b *fusedDocument) int {
-		return cmp.Compare(b.FusionScore, a.FusionScore) // Descending order
-	})
+	fusedDocs := FuseKeyedRRF(strategyResults, func(r database.SearchResult) string {
+		return r.Document.SourcePath + "_" + strconv.Itoa(r.Document.ChunkIndex)
+	}, rrf.k)
 
 	// Convert back to SearchResult format
 	results := make([]database.SearchResult, len(fusedDocs))
 	for i, doc := range fusedDocs {
 		results[i] = database.SearchResult{
-			Document:   doc.Document,
-			Similarity: doc.FusionScore, // Use RRF score as "similarity"
+			Document:   doc.Item.Document,
+			Similarity: doc.Score, // Use RRF score as "similarity"
 		}
 
 		// Log top results
 		if i < 5 {
 			slog.Debug("[RRF Fusion] Final ranking",
 				"rank", i+1,
-				"source", doc.Document.SourcePath,
-				"chunk", doc.Document.ChunkIndex,
-				"rrf_score", doc.FusionScore,
-				"strategy_ranks", doc.StrategyRanks,
-				"original_scores", doc.StrategyScores)
+				"source", doc.Item.Document.SourcePath,
+				"chunk", doc.Item.Document.ChunkIndex,
+				"rrf_score", doc.Score,
+				"strategy_ranks", doc.Ranks)
 		}
 	}
 

@@ -63,6 +63,9 @@ func (r *LocalRuntime) registerDefaultTools() {
 	r.toolMap[bgagent.ToolNameListBackgroundAgents] = r.handleBackgroundList
 	r.toolMap[bgagent.ToolNameViewBackgroundAgent] = r.handleBackgroundView
 	r.toolMap[bgagent.ToolNameStopBackgroundAgent] = r.handleBackgroundStop
+
+	r.toolMap[ToolNameSearchChatHistory] = r.handleSearchChatHistory
+	r.toolMap[ToolNameRecallMemory] = r.handleRecallMemory
 }
 
 // initialUserPrompt returns the user prompt that was staged by the embedder

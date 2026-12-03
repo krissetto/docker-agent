@@ -79,6 +79,10 @@ func Requires(cfg *latest.Config) Requirements {
 		if ref := EffectiveCompactionModelRef(cfg, a); ref != "" {
 			r.modelRef(cfg, ref, loc+".compaction_model")
 		}
+		if c := a.Recall; c != nil {
+			r.modelRef(cfg, c.ExtractionModel, loc+".recall.extraction_model")
+			r.modelRef(cfg, c.EmbeddingModel, loc+".recall.embedding_model")
+		}
 		for i, ts := range a.Toolsets {
 			r.toolset(cfg, ts, fmt.Sprintf("%s.toolsets[%d]", loc, i))
 		}

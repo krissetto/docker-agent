@@ -323,6 +323,7 @@ func TestSchemaMatchesGoTypes(t *testing.T) {
 		"HookDefinition":        reflect.TypeFor[latest.HookDefinition](),
 		"RoutingRule":           reflect.TypeFor[latest.RoutingRule](),
 		"ApiConfig":             reflect.TypeFor[latest.APIToolConfig](),
+		"RecallConfig":          reflect.TypeFor[latest.RecallConfig](),
 	}
 
 	for name, goType := range definitionMap {

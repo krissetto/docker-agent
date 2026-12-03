@@ -23,7 +23,7 @@ const SessionErrorInterrupted SessionErrorKind = "interrupted"
 // A promoted admission without this evidence is uncertain after a restart.
 func (d *sessionDriver) persistTurnOutcome(ctx context.Context, id string, outcome TurnOutcome, timing *session.TurnTiming) error {
 	return d.durableIO(ctx, func() (sessionIOReservation, error) {
-		if d.sess == nil || (id == "" && len(d.consumedSteering) == 0) {
+		if d.sess == nil || (id == "" && len(d.consumedSteering) == 0 && d.recallTurn == nil) {
 			return sessionIOReservation{}, nil
 		}
 		next := d.sess.OwnSnapshot()
@@ -38,8 +38,27 @@ func (d *sessionDriver) persistTurnOutcome(ctx context.Context, id string, outco
 			setPersistedTurnTiming(next, id, consumed, *timing)
 		}
 		var write func(context.Context) error
-		if d.r.sessionStore != nil {
-			write = func(ctx context.Context) error { return d.r.sessionStore.UpdateSession(ctx, next) }
+		var queuedRecall bool
+		capture := d.recallTurn.snapshot()
+		store := d.r.sessionStore
+		if store != nil && (capture != nil || id != "" || len(consumed) != 0) {
+			write = func(ctx context.Context) error {
+				if capture != nil {
+					child, err := recallChildForTurn(ctx, store, next)
+					if err != nil {
+						return err
+					}
+					jobs := capture.descriptors(child, next, id, consumed, outcome)
+					if len(jobs) > 0 {
+						queuedRecall = true
+						return store.(session.RecallOutboxStore).SettleSessionWithRecall(ctx, next, jobs)
+					}
+				}
+				if id == "" && len(consumed) == 0 {
+					return nil
+				}
+				return store.UpdateSession(ctx, next)
+			}
 		}
 		return sessionIOReservation{write: write, commit: func(err error) error {
 			if err != nil {
@@ -53,6 +72,10 @@ func (d *sessionDriver) persistTurnOutcome(ctx context.Context, id string, outco
 			}
 			if timing != nil {
 				setPersistedTurnTiming(d.sess, id, consumed, *timing)
+			}
+			d.recallTurn = nil
+			if queuedRecall {
+				d.r.wakeRecallWorker()
 			}
 			d.consumedSteering = slices.DeleteFunc(d.consumedSteering, func(value string) bool { return slices.Contains(consumed, value) })
 			return nil

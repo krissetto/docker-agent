@@ -478,6 +478,12 @@ func (r *LocalRuntime) createSession(ctx context.Context, sess *session.Session,
 		boundSession.SetAttribute(SessionAgentAttribute, boundAgent)
 		boundSession.SetAttribute(SessionAgentIDAttribute, configuredAgentID(currentTeam, boundAgent))
 	}
+	// A brand-new session pins recall before its row, warmup, or first prompt
+	// exist, so every prefix it ever sends agrees. Stored sessions restore
+	// exactly what they persisted, including no pin.
+	if (r.sessionStore == nil || storedErr != nil) && !canonicalStored {
+		r.captureInitialRecallPin(environmentScopedContext(ctx, environmentLease), currentTeam, boundSession, activeAgent)
+	}
 	createdRow := false
 	if r.sessionStore != nil {
 		if errors.Is(storedErr, session.ErrNotFound) {
@@ -584,6 +590,9 @@ func (r *LocalRuntime) createClientChild(ctx context.Context, requested *session
 	child.Permissions = session.ClonePermissionsConfig(permissions)
 	child.ID, child.AsyncSubagent = requested.ID, true
 	requested = child
+	// The child pins only its own agent's recall for its own scope, before
+	// admission persists it; parent task data is never part of the pin.
+	r.captureInitialRecallPinForAgent(operationCtx, requested, childAgent)
 	if _, err := r.subagents.admitChildContextForTeam(operationCtx, parent, parentAgent.Name(), requested, childAgent, ref, "", false, parentTeam); err != nil {
 		return nil, err
 	}
@@ -1618,4 +1627,17 @@ func (h *sessionHandle) BackgroundProcessOutput(ctx context.Context, processID s
 		return tools.BackgroundProcessOutput{}, tools.ErrBackgroundProcessNotFound
 	}
 	return source.BackgroundProcessOutput(tools.WithResourceOwner(ctx, h.driver.resourceOwner), processID, maxBytes)
+}
+
+// captureInitialRecallPin pins the active agent's recall into a newly created
+// root session. Resident sessions are already established and are left alone.
+func (r *LocalRuntime) captureInitialRecallPin(ctx context.Context, tm *team.Team, sess *session.Session, activeAgent string) {
+	if tm == nil {
+		return
+	}
+	a, err := tm.Agent(activeAgent)
+	if err != nil {
+		return
+	}
+	r.captureInitialRecallPinForAgent(ctx, sess, a)
 }

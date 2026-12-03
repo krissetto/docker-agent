@@ -19,6 +19,7 @@ type executionSettings struct {
 	MaxOldToolCallTokens    int                   `json:"max_old_tool_call_tokens,omitempty"`
 	MaxToolResultTokens     int                   `json:"max_tool_result_tokens,omitempty"`
 	AgentThinkingLevels     map[string]string     `json:"agent_thinking_levels,omitempty"`
+	RecallPins              []RecallPin           `json:"recall_pins,omitempty"`
 }
 
 func encodeExecutionSettings(s *Session) (string, error) {
@@ -33,6 +34,7 @@ func encodeExecutionSettings(s *Session) (string, error) {
 		MaxConsecutiveToolCalls: s.MaxConsecutiveToolCalls,
 		MaxOldToolCallTokens:    s.MaxOldToolCallTokens, MaxToolResultTokens: s.MaxToolResultTokens,
 		AgentThinkingLevels: s.ThinkingLevelsSnapshot(),
+		RecallPins:          s.RecallPinsSnapshot(),
 	}
 	data, err := json.Marshal(settings)
 	return string(data), err
@@ -56,5 +58,6 @@ func decodeExecutionSettings(s *Session, data string) error {
 	s.MaxConsecutiveToolCalls = settings.MaxConsecutiveToolCalls
 	s.MaxOldToolCallTokens, s.MaxToolResultTokens = settings.MaxOldToolCallTokens, settings.MaxToolResultTokens
 	s.AgentThinkingLevels = settings.AgentThinkingLevels
+	s.RecallPins = settings.RecallPins
 	return nil
 }

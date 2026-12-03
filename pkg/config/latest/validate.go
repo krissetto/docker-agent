@@ -327,6 +327,14 @@ func (a *AgentConfig) validateHarness() error {
 	if a.StructuredOutput.ToolMode() {
 		return errors.New("structured_output.mode 'tool' cannot be used with a harness; the harness does not run the tool loop that enforces it (use mode 'native')")
 	}
+	if a.Recall != nil {
+		return errors.New("recall cannot be used with a harness; the harness manages its own memory and conversation loop")
+	}
+	for _, ts := range a.Toolsets {
+		if ts.Type == "chat_history" || ts.Type == "memory_recall" {
+			return fmt.Errorf("toolset %q cannot be used with a harness; the harness does not run docker-agent's recall loop", ts.Type)
+		}
+	}
 
 	h := a.Harness
 	switch h.Type {
@@ -364,6 +372,9 @@ func (t *Toolset) validate() error {
 	}
 	if t.Path != "" && t.Type != "memory" && t.Type != "tasks" {
 		return errors.New("path can only be used with type 'memory' or 'tasks'")
+	}
+	if t.CrossThread && t.Type != "chat_history" {
+		return errors.New("cross_thread can only be used with type 'chat_history'")
 	}
 	if len(t.PostEdit) > 0 && t.Type != "filesystem" && t.Type != "file" {
 		return errors.New("post_edit can only be used with type 'filesystem' or 'file'")
@@ -488,6 +499,10 @@ func (t *Toolset) validate() error {
 		// Runtime authority is granted only by trusted startup config/CLI, not YAML.
 	case "memory":
 		// path is optional; defaults to ~/.cagent/memory/<agent-name>/memory.db
+	case "chat_history":
+		// cross_thread is optional and defaults to false
+	case "memory_recall":
+		// no additional validation needed
 	case "tasks":
 		// path defaults to ./tasks.json if not set
 	case "mcp":

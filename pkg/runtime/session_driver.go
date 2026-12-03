@@ -88,7 +88,8 @@ func (g *driverWorkGroup) Wait() { <-g.DoneChan() }
 // runtime-owned wake run.
 
 type sessionDriver struct {
-	activeRequireApproval bool // Transient constraint for this accepted turn, never session policy.
+	recallTurn            *recallTurnCapture // owner-only row references for this generation
+	activeRequireApproval bool               // Transient constraint for this accepted turn, never session policy.
 	sessionLifecycle
 
 	withdrawnInputs   map[string]string
@@ -2070,6 +2071,7 @@ func (d *sessionDriver) prepareStartReservation(ctx context.Context, wake, conti
 		// A successor run replaces the lease its predecessor never released;
 		// that lease is released below, outside the owner.
 		previousRunEnv, d.runEnvironment = d.runEnvironment, runEnv
+		d.beginRecallTurnLocked(next)
 		var cancel context.CancelFunc
 		runCtx, cancel = context.WithCancel(ctx) //nolint:fatcontext // owner transfers generation cancellation to execution worker
 		stopLifetime := context.AfterFunc(d.r.lifetime(), cancel)
@@ -2236,7 +2238,7 @@ func (d *sessionDriver) finishRunContext(ctx context.Context, generation uint64,
 // tight loop; an uncertain head also never starts a successor.
 func (d *sessionDriver) finishRunContextOpts(ctx context.Context, generation uint64, runErr string, allowSuccessor bool) (context.Context, uint64, bool) {
 	var turnID string
-	var hasConsumedInputs bool
+	var hasConsumedInputs, hasRecallWork bool
 	var outcome TurnOutcome
 	var continuation context.Context
 	var previousCancel context.CancelFunc
@@ -2259,6 +2261,7 @@ func (d *sessionDriver) finishRunContextOpts(ctx context.Context, generation uin
 		d.phase = sessionSettling
 		turnID = d.activeRequestID
 		hasConsumedInputs = len(d.consumedSteering) != 0
+		hasRecallWork = d.recallTurn != nil
 		outcome = TurnCompleted
 		if d.canceledOutcome || d.stopped || d.r.lifetime().Err() != nil {
 			outcome = TurnCanceled
@@ -2304,7 +2307,7 @@ func (d *sessionDriver) finishRunContextOpts(ctx context.Context, generation uin
 			return nil
 		})
 	}
-	if completionErr == nil && (turnID != "" || hasConsumedInputs) {
+	if completionErr == nil && (turnID != "" || hasConsumedInputs || hasRecallWork) {
 		completionErr = d.persistTurnOutcome(ctx, turnID, outcome, timing)
 	}
 	if completionErr == nil && turnID != "" && d.r.subagents != nil {

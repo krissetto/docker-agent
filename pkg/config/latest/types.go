@@ -834,8 +834,27 @@ type AgentConfig struct {
 	// to the agent's own Toolsets during config resolution (see
 	// resolveToolsetDefinitions). Inline toolsets on the agent come first.
 	UseToolsets []string     `json:"use_toolsets,omitempty"`
-	Hooks       *HooksConfig `json:"hooks,omitempty"`
-	Cache       *CacheConfig `json:"cache,omitempty"`
+	Hooks       *HooksConfig  `json:"hooks,omitempty"`
+	Cache       *CacheConfig  `json:"cache,omitempty"`
+	Recall      *RecallConfig `json:"recall,omitempty" yaml:"recall,omitempty"`
+}
+
+// RecallConfig configures persistent recall memory and chat-history indexing
+// for an agent.
+type RecallConfig struct {
+	// Path overrides the SQLite recall store location. When omitted, defaults
+	// to <data-dir>/recall/<sanitized-namespace>/recall.db.
+	Path string `json:"path,omitempty" yaml:"path,omitempty"`
+	// ExtractionModel names the model used to extract curated memory facts.
+	// Accepts a model name from the models section or an inline "provider/model".
+	ExtractionModel string `json:"extraction_model,omitempty" yaml:"extraction_model,omitempty"`
+	// EmbeddingModel names the model used for semantic embeddings.
+	// Accepts a model name from the models section or an inline "provider/model".
+	EmbeddingModel string `json:"embedding_model,omitempty" yaml:"embedding_model,omitempty"`
+	// IndexChatHistory toggles indexing chat messages into the recall store.
+	// When nil (omitted), indexing is inferred as true if the agent configures
+	// the chat_history toolset and false otherwise.
+	IndexChatHistory *bool `json:"index_chat_history,omitempty" yaml:"index_chat_history,omitempty"`
 }
 
 // SubagentAccessScope limits instance discovery or send_message targets.
@@ -1831,6 +1850,10 @@ type Toolset struct {
 
 	// For the `todo` tool
 	Shared bool `json:"shared,omitempty"`
+
+	// For the `chat_history` tool - allow searching across threads/sessions
+	// within the agent's trusted recall namespace. Defaults to false.
+	CrossThread bool `json:"cross_thread,omitempty" yaml:"cross_thread,omitempty"`
 
 	// For the `memory` and `tasks` tools
 	Path string `json:"path,omitempty"`

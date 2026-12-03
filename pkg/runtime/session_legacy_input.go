@@ -130,12 +130,13 @@ func (h *sessionHandle) runLegacyTurn(ctx context.Context, inputs []TurnInput, c
 				return err
 			}
 		}
-		for _, input := range inputs {
+		for i, input := range inputs {
 			if input.Retry {
 				return errors.New("legacy batch input cannot request retry")
 			}
 			message := session.UserMessage(input.Content, input.MultiContent...)
 			message.Message.CreatedAt, message.InputOrigin = "", session.InputOriginUser
+			message.Message.MessageID = legacyRecallPrefix(id) + strconv.Itoa(i)
 			items = append(items, session.NewMessageItem(message))
 		}
 		marker.AgentName = activeAgent

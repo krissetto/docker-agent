@@ -94,6 +94,7 @@ type LocalRuntime struct {
 	agents           *agentRouter
 	teamEnvironments *TeamEnvironmentStore
 	teamEdit         *teamEditRuntime
+	recallWorker     *recallWorker
 	tracer           trace.Tracer
 	modelsStore      ModelStore
 	// explicitModelsStore is set only by WithModelStore. It outranks the store
@@ -939,11 +940,20 @@ func NewLocalRuntime(ctx context.Context, agents *team.Team, opts ...Opt) (*Loca
 		}
 	}
 
+	if err := r.validateRecallStoreCompatibility(); err != nil {
+		lifecycleCancel()
+		r.startupToolsCancel()
+		return nil, err
+	}
+
 	if err := r.sessionService.register(r); err != nil {
 		lifecycleCancel()
 		r.startupToolsCancel()
 		return nil, err
 	}
+
+	r.recallWorker = newRecallWorker(r)
+	r.startRecallWorker()
 
 	slog.DebugContext(ctx, "Creating new runtime", "agent", r.agents.Name(), "available_agents", agents.Size())
 
@@ -1884,6 +1894,9 @@ func (r *LocalRuntime) shutdownSessions(ctx context.Context) error {
 		if err := r.subagents.CloseContext(ctx); err != nil {
 			return err
 		}
+	}
+	if err := r.stopRecallWorker(ctx); err != nil {
+		return err
 	}
 	if r.teamEnvironments != nil {
 		if err := r.teamEnvironments.Close(ctx); err != nil {

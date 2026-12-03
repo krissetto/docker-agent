@@ -44,23 +44,24 @@ import (
 var defaultMaxTokens int64 = 32000
 
 type loadOptions struct {
-	ownedResources   *[]io.Closer
-	ownedToolSets    *[]*tools.StartableToolSet
-	workingDir       string
-	modelOverrides   []string
-	promptFiles      []string
-	toolsetRegistry  ToolsetRegistry
-	providerRegistry *provider.Registry
-	sourceResolver   SourceResolver
-	newExpander      func(environment.Provider) Expander
-	codeMode         func(...tools.ToolSet) tools.ToolSet
-	toon             func(tools.ToolSet, string) tools.ToolSet
-	newDeferred      func() DeferredToolSet
-	modelOpts        []options.Opt
-	strict           bool
-	features         []config.Feature
-	toolsetPool      *ToolsetLeasePool
-	toolsetPoolScope string
+	ownedResources     *[]io.Closer
+	ownedToolSets      *[]*tools.StartableToolSet
+	workingDir         string
+	modelOverrides     []string
+	promptFiles        []string
+	toolsetRegistry    ToolsetRegistry
+	providerRegistry   *provider.Registry
+	sourceResolver     SourceResolver
+	newExpander        func(environment.Provider) Expander
+	codeMode           func(...tools.ToolSet) tools.ToolSet
+	toon               func(tools.ToolSet, string) tools.ToolSet
+	newDeferred        func() DeferredToolSet
+	modelOpts          []options.Opt
+	strict             bool
+	features           []config.Feature
+	toolsetPool        *ToolsetLeasePool
+	toolsetPoolScope   string
+	recallStoreFactory RecallStoreFactory
 }
 
 type Opt func(*loadOptions) error
@@ -620,6 +621,14 @@ func LoadWithConfig(ctx context.Context, agentSource config.Source, runConfig *c
 
 			if threshold := compactionThresholdForAgent(cfg, &agentConfig); threshold != nil {
 				opts = append(opts, agent.WithCompactionThreshold(*threshold))
+			}
+
+			recallCfg, err := buildRecallForAgent(ctx, cfg, &agentConfig, agentSource, parentDir, configName, runConfig, env, &loadOpts)
+			if err != nil {
+				return nil, fmt.Errorf("agent %s: recall: %w", agentConfig.Name, err)
+			}
+			if recallCfg != nil {
+				opts = append(opts, agent.WithRecall(recallCfg))
 			}
 		}
 
@@ -1522,6 +1531,7 @@ func loadExternalAgent(ctx context.Context, ref string, runConfig *config.Runtim
 // inherited.
 func inheritOptions(parent *loadOptions) Opt {
 	return func(opts *loadOptions) error {
+		opts.recallStoreFactory = parent.recallStoreFactory
 		opts.ownedResources = parent.ownedResources
 		opts.ownedToolSets = parent.ownedToolSets
 		opts.toolsetRegistry = parent.toolsetRegistry

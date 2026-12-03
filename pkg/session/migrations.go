@@ -768,6 +768,44 @@ func getAllMigrations() []Migration {
  fields TEXT NOT NULL, committed INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
  CREATE INDEX saved_teams_source ON saved_teams(source,id);
  CREATE UNIQUE INDEX saved_teams_pending ON saved_teams(source) WHERE committed=0;`, DownSQL: `DROP TABLE saved_teams;`},
+		{
+			ID:          46,
+			Name:        "046_recall_outbox_projection",
+			Description: "Durable session-side recall outbox jobs and source message references",
+			UpSQL: `CREATE TABLE recall_outbox_jobs (
+				job_id TEXT PRIMARY KEY NOT NULL,
+				scope_key TEXT NOT NULL,
+				session_id TEXT NOT NULL,
+				kind TEXT NOT NULL,
+				turn_id TEXT NOT NULL DEFAULT '',
+				metadata_json TEXT NOT NULL DEFAULT '',
+				status TEXT NOT NULL DEFAULT 'pending',
+				attempts INTEGER NOT NULL DEFAULT 0,
+				max_attempts INTEGER NOT NULL DEFAULT 0,
+				lease_owner TEXT NOT NULL DEFAULT '',
+				lease_token TEXT NOT NULL DEFAULT '',
+				lease_until TEXT NOT NULL DEFAULT '',
+				available_at TEXT NOT NULL,
+				last_error TEXT NOT NULL DEFAULT '',
+				invalid_reason TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL
+			);
+			CREATE INDEX idx_recall_outbox_jobs_claim ON recall_outbox_jobs(scope_key, status, available_at, created_at);
+			CREATE INDEX idx_recall_outbox_jobs_lease ON recall_outbox_jobs(scope_key, status, lease_until);
+			CREATE INDEX idx_recall_outbox_jobs_session ON recall_outbox_jobs(session_id, status);
+			CREATE TABLE recall_outbox_refs (
+				job_id TEXT NOT NULL REFERENCES recall_outbox_jobs(job_id) ON DELETE CASCADE,
+				session_id TEXT NOT NULL,
+				message_id INTEGER NOT NULL,
+				content_hash TEXT NOT NULL DEFAULT '',
+				revision INTEGER NOT NULL DEFAULT 0,
+				PRIMARY KEY (job_id, session_id, message_id)
+			);
+			CREATE INDEX idx_recall_outbox_refs_message ON recall_outbox_refs(session_id, message_id);`,
+			DownSQL: `DROP TABLE IF EXISTS recall_outbox_refs;
+				DROP TABLE IF EXISTS recall_outbox_jobs;`,
+		},
 	}
 }
 

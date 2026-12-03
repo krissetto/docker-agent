@@ -741,6 +741,10 @@
           ],
           "description": "Safety mode new sessions started on this agent default to when the user has not chosen one (no --safety/--yolo flag, no alias option, no user-config setting). Takes precedence over the config-wide runtime.safety. A default only: it never overrides a user choice and never replaces the mode stored on a resumed session. 'restricted' is the fail-closed profile for unattended runs: safe calls auto-approve, every other unmatched call is denied without prompting. Trust warning: 'autonomous' auto-approves every tool call — review configs from URLs or OCI registries before running them."
         },
+        "recall": {
+          "$ref": "#/definitions/RecallConfig",
+          "description": "Persistent recall memory and chat-history indexing configuration for this agent. Not supported with harness agents."
+        },
         "redact_secrets": {
           "type": "boolean",
           "default": true,
@@ -1138,6 +1142,29 @@
         }
       },
       "additionalProperties": false
+    },
+    "RecallConfig": {
+      "type": "object",
+      "description": "Configuration for persistent recall memory and chat-history indexing for this agent.",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Path to the SQLite recall store database. Defaults to <data-dir>/recall/<sanitized-namespace>/recall.db when omitted."
+        },
+        "extraction_model": {
+          "type": "string",
+          "description": "Model used to extract curated memory facts. Value can be a model name from the models section or an inline 'provider/model' spec."
+        },
+        "embedding_model": {
+          "type": "string",
+          "description": "Model used for semantic embeddings. Value can be a model name from the models section or an inline 'provider/model' spec."
+        },
+        "index_chat_history": {
+          "type": "boolean",
+          "description": "Whether to index chat messages into the recall store. When omitted, inferred as true if the agent configures the chat_history toolset and false otherwise."
+        }
+      }
     },
     "HarnessConfig": {
       "type": "object",
@@ -2275,7 +2302,9 @@
             "mcp_catalog",
             "script",
             "think",
+            "chat_history",
             "memory",
+            "memory_recall",
             "filesystem",
             "file",
             "shell",
@@ -2350,6 +2379,11 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "cross_thread": {
+          "type": "boolean",
+          "default": false,
+          "description": "For the 'chat_history' toolset: allow searching across threads/sessions within the agent's trusted recall namespace. Defaults to false."
         },
         "shared": {
           "type": "boolean",
@@ -2617,7 +2651,9 @@
                 "mcp_catalog",
                 "script",
                 "think",
-                "memory",
+                "chat_history",
+            "memory",
+            "memory_recall",
                 "filesystem",
                 "file",
                 "shell",

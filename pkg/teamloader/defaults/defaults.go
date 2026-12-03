@@ -10,6 +10,7 @@ import (
 	"github.com/docker/docker-agent/pkg/config/sources"
 	"github.com/docker/docker-agent/pkg/environment"
 	"github.com/docker/docker-agent/pkg/js"
+	"github.com/docker/docker-agent/pkg/memory/database/sqlite"
 	"github.com/docker/docker-agent/pkg/model/provider/providers"
 	"github.com/docker/docker-agent/pkg/runtime"
 	"github.com/docker/docker-agent/pkg/runtime/jscommands"
@@ -34,6 +35,7 @@ func Opts() []teamloader.Opt {
 		teamloader.WithCodeMode(codemode.Wrap),
 		teamloader.WithToon(toon.Wrap),
 		teamloader.WithDeferredTools(deferred.New),
+		teamloader.WithRecallStoreFactory(sqlite.NewRecallStore),
 	}
 }
 

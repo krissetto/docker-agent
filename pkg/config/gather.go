@@ -94,6 +94,7 @@ func gatherEnvVarsForModels(ctx context.Context, cfg *latest.Config, env environ
 			gatherEnvVarsForModel(ctx, cfg, modelName, requiredEnv, env, bypassOnly)
 		}
 		gatherEnvVarsForCompactionModel(ctx, cfg, &agent, requiredEnv, env, bypassOnly)
+		gatherEnvVarsForRecallModels(ctx, cfg, &agent, requiredEnv, env, bypassOnly)
 	}
 
 	return sortedKeys(requiredEnv)
@@ -106,8 +107,11 @@ func gatherEnvVarsForModels(ctx context.Context, cfg *latest.Config, env environ
 // through the regular per-model path (which also covers routing rules); an
 // inline "provider/model" spec is parsed directly. Invalid references are
 // ignored here — they fail with a dedicated error when the model is built.
-func gatherEnvVarsForCompactionModel(ctx context.Context, cfg *latest.Config, agent *latest.AgentConfig, requiredEnv map[string]bool, env environment.Provider, bypassOnly bool) {
-	ref := EffectiveCompactionModelRef(cfg, agent)
+
+// gatherEnvVarsForModelRef collects env vars for a named model or inline
+// "provider/model" spec, honoring direct vs gateway bypass semantics.
+func gatherEnvVarsForModelRef(ctx context.Context, cfg *latest.Config, ref string, requiredEnv map[string]bool, env environment.Provider, bypassOnly bool) {
+	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return
 	}
@@ -122,6 +126,20 @@ func gatherEnvVarsForCompactionModel(ctx context.Context, cfg *latest.Config, ag
 	if !bypassOnly || hasCustomBaseURL(&inline, cfg.Providers) {
 		addEnvVarsForModelConfig(ctx, &inline, cfg.Providers, requiredEnv, env)
 	}
+}
+
+// gatherEnvVarsForRecallModels collects env vars required by the agent's
+// configured recall.extraction_model and recall.embedding_model.
+func gatherEnvVarsForRecallModels(ctx context.Context, cfg *latest.Config, agent *latest.AgentConfig, requiredEnv map[string]bool, env environment.Provider, bypassOnly bool) {
+	if agent.Recall == nil {
+		return
+	}
+	gatherEnvVarsForModelRef(ctx, cfg, agent.Recall.ExtractionModel, requiredEnv, env, bypassOnly)
+	gatherEnvVarsForModelRef(ctx, cfg, agent.Recall.EmbeddingModel, requiredEnv, env, bypassOnly)
+}
+
+func gatherEnvVarsForCompactionModel(ctx context.Context, cfg *latest.Config, agent *latest.AgentConfig, requiredEnv map[string]bool, env environment.Provider, bypassOnly bool) {
+	gatherEnvVarsForModelRef(ctx, cfg, EffectiveCompactionModelRef(cfg, agent), requiredEnv, env, bypassOnly)
 }
 
 // gatherEnvVarsForModel collects required environment variables for a single model,

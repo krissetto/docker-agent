@@ -1,0 +1,32 @@
+version: "16"
+
+models:
+  conversation:
+    provider: openai
+    model: gpt-4o
+  curator:
+    provider: openai
+    model: gpt-4o-mini
+  embeddings:
+    provider: openai
+    model: text-embedding-3-small
+
+agents:
+  root:
+    model: conversation
+    instruction: Help the user with their project.
+    recall:
+      extraction_model: curator
+      # Remove embedding_model to keep retrieval entirely lexical.
+      embedding_model: embeddings
+    toolsets:
+      - type: memory_recall
+      # Enabling this tool also opts this agent's new conversations into indexing.
+      - type: chat_history
+        cross_thread: true
+  contributor:
+    model: conversation
+    instruction: Answer the user's questions about the project.
+    recall:
+      # This agent contributes searchable messages without receiving a search tool.
+      index_chat_history: true

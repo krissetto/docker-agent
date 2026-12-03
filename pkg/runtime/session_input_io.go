@@ -296,6 +296,10 @@ func (d *sessionDriver) dormantCommunicationAdmissionLocked(msg QueuedMessage) e
 	return nil
 }
 
+type pendingPromotionReceipts interface {
+	PromotePendingUserMessageWithID(ctx context.Context, sessionID, turnID string) (int64, error)
+}
+
 func (d *sessionDriver) promoteInput(ctx context.Context, turnID string, consume func(QueuedMessage)) error {
 	return d.durableIO(ctx, func() (sessionIOReservation, error) {
 		if d.r.subagents != nil {
@@ -318,9 +322,19 @@ func (d *sessionDriver) promoteInput(ctx context.Context, turnID string, consume
 			return sessionIOReservation{}, &SessionError{Kind: SessionErrorStale, Operation: "promote_input"}
 		}
 		var write func(context.Context) error
+		var rowID int64
 		if msg.AcceptedPersisted && !msg.Retry {
-			write = func(ctx context.Context) error {
-				return d.r.sessionStore.PromotePendingUserMessage(ctx, d.identityID, turnID)
+			store := d.r.sessionStore
+			// Spawn admission inserts the first task with the child, not through
+			// the live inbox appender. Its promotion receipt supplies the row ID.
+			if receipts, ok := store.(pendingPromotionReceipts); ok && msg.InputOrigin == session.InputOriginAgent && d.identityAsync {
+				write = func(ctx context.Context) error {
+					var err error
+					rowID, err = receipts.PromotePendingUserMessageWithID(ctx, d.identityID, turnID)
+					return err
+				}
+			} else {
+				write = func(ctx context.Context) error { return store.PromotePendingUserMessage(ctx, d.identityID, turnID) }
 			}
 		}
 		return sessionIOReservation{write: write, commit: func(err error) error {
@@ -330,7 +344,7 @@ func (d *sessionDriver) promoteInput(ctx context.Context, turnID string, consume
 				return err
 			}
 			if !msg.Retry {
-				if !d.sess.PromotePendingUserMessageByTurnID(turnID) {
+				if !d.sess.PromotePendingInputWithID(turnID, rowID) {
 					return &SessionError{Kind: SessionErrorStale, Operation: "promote_input"}
 				}
 				d.publishDeferredAcceptedLocked(turnID, true)
@@ -395,6 +409,8 @@ func (d *sessionDriver) promoteUnidentifiedInput(ctx context.Context, head Queue
 		}
 		// Shaped like the legacy steer transcript entry: committed, not accepted.
 		message := head.sessionMessage()
+		// Record the same trusted origin used to authorize this promoted input.
+		message.InputOrigin = normalizedInputOrigin(message.InputOrigin)
 		message.Pending = false
 		message.Message.CreatedAt = ""
 		var write func(context.Context) error
@@ -434,6 +450,7 @@ func (d *sessionDriver) promoteUnidentifiedInput(ctx context.Context, head Queue
 				return stale
 			}
 			consumeHead()
+			d.captureRecallRowLocked(message, message.ID)
 			position = pos
 			return nil
 		}}, nil

@@ -773,7 +773,9 @@ func (p *PersistenceObserver) publishMessageID(ctx context.Context, id string, r
 		return nil
 	}
 	return d.ownerCall(context.WithoutCancel(ctx), func() error {
-		d.sess.PublishMessageID(receipt, rowID)
+		if d.sess.PublishMessageID(receipt, rowID) {
+			d.captureRecallRowLocked(receipt, rowID)
+		}
 		return nil
 	})
 }

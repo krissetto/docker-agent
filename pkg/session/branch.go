@@ -58,6 +58,8 @@ func branchSessionWithTitle(parent *Session, branchAtPosition int, titleFn func(
 		branched.Messages = append(branched.Messages, cloned)
 	}
 
+	// RecallPins are deliberately not copied: a branch is a new session that
+	// captures its own pin at creation.
 	copyRetainedTurnOutcomes(branched, parent)
 	copyRetainedTurnTimings(branched, parent)
 	setParentIDs(branched)
@@ -142,6 +144,7 @@ func (s *Session) clone(referencesOnly bool) *Session {
 		ParentID:                s.ParentID,
 		DelegationLineage:       cloneStringSlice(s.DelegationLineage),
 		InstructionContext:      cloneInstructionContext(s.InstructionContext),
+		RecallPins:              slices.Clone(s.RecallPins),
 		AsyncSubagent:           s.AsyncSubagent,
 		SubagentTree:            cloneSubagentSnapshot(s.SubagentTree),
 		MessageUsageHistory:     slices.Clone(s.MessageUsageHistory),

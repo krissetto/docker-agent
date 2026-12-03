@@ -43,6 +43,7 @@ func WithContextModels(ctx context.Context, agentName string, models []provider.
 
 // Agent represents an AI agent
 type Agent struct {
+	recall                  *Recall
 	name                    string
 	description             string
 	welcomeMessage          string

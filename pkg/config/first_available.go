@@ -108,6 +108,10 @@ func reachableFirstAvailableModels(cfg *latest.Config, selectors map[string]bool
 			// The effective compaction model (agent > model > provider
 			// precedence) may name a selector too.
 			visit(EffectiveCompactionModelRef(cfg, &agent))
+			if c := agent.Recall; c != nil {
+				visit(c.ExtractionModel)
+				visit(c.EmbeddingModel)
+			}
 		}
 
 		for _, toolset := range agent.Toolsets {

@@ -416,6 +416,9 @@ func (m *subagentManager) spawnContext(ctx context.Context, parent *session.Sess
 	input.Pending, input.Accepted, input.TurnID = true, true, turnID
 	input.InputOrigin, input.SenderID, input.SenderName, input.InputMode = session.InputOriginAgent, parent.ID, parentAgent, "turn"
 	child.AddMessage(input)
+	// Admission checks above have passed; pin the child's own recall for its
+	// own scope before admission persists it. The queued task is never part of it.
+	m.r.captureInitialRecallPinForAgent(ctx, child, target)
 	id, err := m.admitChildContextForTeam(ctx, parent, parentAgent, child, target, ref, task, true, currentTeam)
 	if err != nil {
 		return "", err

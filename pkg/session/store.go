@@ -235,6 +235,7 @@ type InMemorySessionStore struct {
 	generatedBlobs  *concurrent.Map[string, []byte]        // keyed by generatedFileKey
 	messageID       atomic.Int64                           // counter for message IDs, incremented via Add(1)
 	streams         map[int64]*inMemoryStream              // open streaming rows keyed by item ID
+	recallJobs      map[string]*RecallJob                  // durable recall outbox jobs keyed by job_id
 	todos           *concurrent.Map[string, []Todo]
 	todosMu         sync.Mutex
 }
@@ -399,6 +400,7 @@ func (s *InMemorySessionStore) DeleteSession(_ context.Context, id string) error
 			delete(s.streams, itemID)
 		}
 	}
+	s.invalidateRecallForSessionLocked(id, "session_deleted")
 	s.sessions.Delete(id)
 	delete(s.teamRevisions, id)
 	s.deleteGeneratedFiles(id)
@@ -480,20 +482,25 @@ func (s *InMemorySessionStore) addMessage(sessionID string, msg *Message) (int64
 	return id, nil
 }
 
-func (s *InMemorySessionStore) PromotePendingUserMessage(_ context.Context, sessionID, turnID string) error {
+func (s *InMemorySessionStore) PromotePendingUserMessage(ctx context.Context, sessionID, turnID string) error {
+	_, err := s.PromotePendingUserMessageWithID(ctx, sessionID, turnID)
+	return err
+}
+
+func (s *InMemorySessionStore) PromotePendingUserMessageWithID(_ context.Context, sessionID, turnID string) (int64, error) {
 	s.coordinationMu.Lock()
 	defer s.coordinationMu.Unlock()
 	sess, ok := s.sessions.Load(sessionID)
 	if !ok {
-		return ErrNotFound
+		return 0, ErrNotFound
 	}
 	for position, item := range sess.MessagesSnapshot() {
 		if item.Message != nil && item.Message.Pending && item.Message.TurnID == turnID {
 			sess.PromotePendingUserMessage(position)
-			return nil
+			return item.Message.ID, nil
 		}
 	}
-	return ErrNotFound
+	return 0, ErrNotFound
 }
 
 // UpdateMessage updates a message belonging to sessionID by its ID.
@@ -525,6 +532,7 @@ func (s *InMemorySessionStore) UpdateMessage(_ context.Context, sessionID string
 		}
 		session.Messages[i].Message = updated
 		session.historyRevision++
+		s.invalidateRecallForMessageLocked(sessionID, messageID, updated, "message_updated")
 		return nil
 	}
 	return ErrNotFound
@@ -562,6 +570,10 @@ func compactionSessionSnapshot(session *Session, inputTokens, outputTokens int64
 	snapshot := session.OwnSnapshot()
 	resultingCost := session.TotalCost() + item.Cost
 	snapshot.InputTokens, snapshot.OutputTokens, snapshot.Cost = inputTokens, outputTokens, resultingCost
+	// The persisted metadata carries the pin the summary will install.
+	snapshot.mu.Lock()
+	snapshot.takeRecallPinLocked(item)
+	snapshot.mu.Unlock()
 	return snapshot, resultingCost
 }
 
@@ -1371,6 +1383,9 @@ func (s *SQLiteSessionStore) DeleteSession(ctx context.Context, id string) error
 		return classifySQLiteContextError(ctx, err)
 	}
 
+	if err := s.invalidateRecallForSessionTx(ctx, tx, id, "session_deleted"); err != nil {
+		return classifySQLiteContextError(ctx, err)
+	}
 	result, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE id = ?", id)
 	if err != nil {
 		return classifySQLiteContextError(ctx, err)
@@ -1538,41 +1553,50 @@ func (s *SQLiteSessionStore) AddMessage(ctx context.Context, sessionID string, m
 }
 
 func (s *SQLiteSessionStore) PromotePendingUserMessage(ctx context.Context, sessionID, turnID string) error {
+	_, err := s.PromotePendingUserMessageWithID(ctx, sessionID, turnID)
+	return err
+}
+
+func (s *SQLiteSessionStore) PromotePendingUserMessageWithID(ctx context.Context, sessionID, turnID string) (int64, error) {
 	tx, err := beginSQLiteWrite(ctx, s.db)
 	if err != nil {
-		return classifySQLiteContextError(ctx, err)
+		return 0, classifySQLiteContextError(ctx, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	var rowID int64
 	var rawPosition, position, itemCount int
-	if err := tx.QueryRowContext(ctx, `SELECT target.position,
+	if err := tx.QueryRowContext(ctx, `SELECT target.id, target.position,
 		(SELECT COUNT(*) FROM session_items earlier WHERE earlier.session_id = target.session_id AND earlier.position < target.position),
 		(SELECT COUNT(*) FROM session_items WHERE session_id = ?)
-		FROM session_items target WHERE target.session_id = ? AND target.actor_pending = 1 AND target.actor_turn_id = ?`, sessionID, sessionID, turnID).Scan(&rawPosition, &position, &itemCount); err != nil {
+		FROM session_items target WHERE target.session_id = ? AND target.actor_pending = 1 AND target.actor_turn_id = ?`, sessionID, sessionID, turnID).Scan(&rowID, &rawPosition, &position, &itemCount); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
+			return 0, ErrNotFound
 		}
-		return classifySQLiteContextError(ctx, err)
+		return 0, classifySQLiteContextError(ctx, err)
 	}
 	// Keep summary boundaries stable under the same move-to-tail transform used
 	// by Session.promotePendingUserMessageLocked.
 	if _, err := tx.ExecContext(ctx, `UPDATE session_items SET first_kept_entry = first_kept_entry - 1
 		WHERE session_id = ? AND summary_text IS NOT NULL AND ? < first_kept_entry AND first_kept_entry < ?`, sessionID, position, itemCount); err != nil {
-		return classifySQLiteContextError(ctx, err)
+		return 0, classifySQLiteContextError(ctx, err)
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE session_items
 		SET actor_pending = 0, position = (SELECT COALESCE(MAX(position), -1) + 1 FROM session_items WHERE session_id = ?)
 		WHERE session_id = ? AND position = ? AND actor_pending = 1 AND actor_turn_id = ?`, sessionID, sessionID, rawPosition, turnID)
 	if err != nil {
-		return classifySQLiteContextError(ctx, err)
+		return 0, classifySQLiteContextError(ctx, err)
 	}
 	changed, err := result.RowsAffected()
 	if err != nil {
-		return classifySQLiteContextError(ctx, err)
+		return 0, classifySQLiteContextError(ctx, err)
 	}
 	if changed != 1 {
-		return ErrNotFound
+		return 0, ErrNotFound
 	}
-	return classifySQLiteContextError(ctx, tx.Commit())
+	if err := tx.Commit(); err != nil {
+		return 0, classifySQLiteContextError(ctx, err)
+	}
+	return rowID, nil
 }
 
 // UpdateMessage updates a message belonging to sessionID by its ID.
@@ -1611,6 +1635,9 @@ func (s *SQLiteSessionStore) UpdateMessage(ctx context.Context, sessionID string
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM session_message_chunks WHERE item_id = ?`, messageID); err != nil {
 		return fmt.Errorf("deleting message chunks: %w", classifySQLiteContextError(ctx, err))
+	}
+	if err := s.invalidateRecallForMessageTx(ctx, tx, sessionID, messageID, msg, "message_updated"); err != nil {
+		return fmt.Errorf("invalidating recall jobs: %w", classifySQLiteContextError(ctx, err))
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("updating message: %w", classifySQLiteContextError(ctx, err))
@@ -1813,6 +1840,16 @@ func (s *SQLiteSessionStore) PersistCompaction(ctx context.Context, compacted *S
 	if err != nil {
 		return classifySQLiteContextError(ctx, err)
 	}
+	// A compaction that installs a recall pin replaces only that settings key,
+	// in the same transaction as the summary row.
+	pinsJSON := "null"
+	if item.HasRecallPin() {
+		data, err := json.Marshal(snapshot.RecallPinsSnapshot())
+		if err != nil {
+			return classifySQLiteContextError(ctx, err)
+		}
+		pinsJSON = string(data)
+	}
 
 	tx, err := beginSQLiteWrite(ctx, s.db)
 	if err != nil {
@@ -1829,12 +1866,16 @@ func (s *SQLiteSessionStore) PersistCompaction(ctx context.Context, compacted *S
 		ON CONFLICT(id) DO UPDATE SET
 			input_tokens = excluded.input_tokens,
 			output_tokens = excluded.output_tokens,
-			cost = excluded.cost
+			cost = excluded.cost,
+			execution_settings = CASE WHEN ? THEN json_set(
+				CASE WHEN json_valid(sessions.execution_settings) AND sessions.execution_settings != '' THEN sessions.execution_settings ELSE '{}' END,
+				'$.recall_pins', json(?)) ELSE sessions.execution_settings END
 		WHERE sessions.origin = excluded.origin`,
 		snapshot.ID, snapshot.Origin, snapshot.ToolsApproved, string(snapshot.SafetyPolicy), snapshot.InputTokens, snapshot.OutputTokens,
 		snapshot.Title, snapshot.Cost, snapshot.SendUserMessage, snapshot.MaxIterations, snapshot.WorkingDir,
 		snapshot.CreatedAt.Format(time.RFC3339), snapshot.Starred, fields.PermissionsJSON, fields.AgentModelOverridesJSON,
-		fields.CustomModelsUsedJSON, false, fields.ParentID, fields.InstructionContextJSON, fields.AttributesJSON, fields.ExecutionSettingsJSON)
+		fields.CustomModelsUsedJSON, false, fields.ParentID, fields.InstructionContextJSON, fields.AttributesJSON, fields.ExecutionSettingsJSON,
+		item.HasRecallPin(), pinsJSON)
 	if err != nil {
 		return classifySQLiteContextError(ctx, err)
 	}
