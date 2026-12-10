@@ -25,6 +25,14 @@ func (s *creationBlockingStore) GetSession(ctx context.Context, id string) (*ses
 	return s.Store.GetSession(ctx, id)
 }
 
+func (s *creationBlockingStore) GetSessionOwnHistory(ctx context.Context, id string) (*session.Session, error) {
+	if id == "blocked" {
+		close(s.entered)
+		<-s.release
+	}
+	return readSessionOwnHistory(ctx, s.Store, id)
+}
+
 func TestSessionOwnerRegressionCreateCancellationHOL(t *testing.T) {
 	rt := newPressureRuntime(t, 3)
 	st := &creationBlockingStore{Store: session.NewInMemorySessionStore(), entered: make(chan struct{}), release: make(chan struct{})}

@@ -2416,7 +2416,7 @@ func (a *App) CancelPendingMessage(ctx context.Context, turnID string) (bool, er
 
 func (a *App) isPersistedSession(ctx context.Context, sess *session.Session) bool {
 	if a.runtime != nil && a.runtime.SessionStore() != nil {
-		_, err := a.runtime.SessionStore().GetSession(ctx, sess.ID)
+		_, err := session.ReadSessionMetadata(ctx, a.runtime.SessionStore(), sess.ID)
 		return !errors.Is(err, session.ErrNotFound)
 	}
 	return sess.AttributesSnapshot()[runtime.SessionAgentAttribute] != ""

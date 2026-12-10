@@ -65,3 +65,17 @@ func TestKitDefaultTheme(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal(raw, &config))
 	assert.Equal(t, "docker-next-dark", config.Settings.Theme)
 }
+
+func TestKitDockerfileACPEntrypointAndDefaults(t *testing.T) {
+	raw, err := os.ReadFile(kitPath(t, "async-agent.dockerfile"))
+	require.NoError(t, err)
+	dockerfile := string(raw)
+	for _, want := range []string{
+		"COPY --chmod=0755 kit/acp.sh /opt/async-agent/acp.sh",
+		"ASYNC_AGENT_KIT_TEAM=auto",
+		"ASYNC_AGENT_KIT_STATE_DIR=/home/agent/.cagent/managed-api",
+		`ENTRYPOINT ["/opt/async-agent/launch.sh"]`,
+	} {
+		assert.Contains(t, dockerfile, want)
+	}
+}

@@ -21,8 +21,8 @@ full current Git commit SHA and must be 40 lowercase hexadecimal characters.
 Pass only a repository after `--`, without a tag or digest; it is quoted, not
 evaluated as shell input. The task builds the working tree, including allowed
 untracked sources: a SHA tag alone does not establish a clean-commit build.
-A successful task publishes the multiarch Kit; no separate metadata promotion or
-verification command is required.
+A successful task publishes the multiarch Kit directly. To verify that an exporter
+or registry retained its descriptor, validate the resulting artifact with `kit-tck`.
 
 For a build-only local archive instead, invoke Buildx directly:
 
@@ -53,23 +53,15 @@ metadata: do not publish that image with `docker push` as a Kit. Use a repositor
 ending in **`kagent`**, not `docker-agent`: v3 registration uses the final repository
 component and otherwise collides with built-in `docker-agent`.
 
-The descriptor pins the latest inspected development frontend for specification
-commit [`d841decb96d9d676a3813ad46cd05583591cdcb3`](https://github.com/docker/sandbox-kit-spec/commit/d841decb96d9d676a3813ad46cd05583591cdcb3):
-`docker/sandbox-kit:d841dec@sha256:f5116e23e492215c8dcb1fcba8f43bb49f465adc7251d128e4c64a3af2eeb4f3`.
-Anonymous Docker Registry metadata verified this immutable multi-platform
-manifest index on 2026-11-20; amd64 and arm64 are present. Both the old and new
-frontends use Kit schema v3. The frontend tag is a commit identifier, not a Kit
-schema-version tag. The commit is dated 2026-11-20. Build provenance was not
-separately inspected. Main commits publish short-SHA frontend tags rather than
-moving floating `:3` for every commit. Latest released milestone
-`v3.0.0-m.13` (`cc033f80d58bb9516db1c26b71a3ce8184100fd0`, a
-prerelease) and floating `:3` both currently resolve to
-`sha256:922fd778877714b2353de978c4993b81fe2e1908793630205eedbd7229ca0a1f`.
-Main is eleven commits ahead, with no schema/library capability changes beyond
-m.13; its spec text clarifies volume mount order and workspace shadowing.
+The workload and all five opt-ins declare `schemaVersion: "3"`. Their first
+line pins the corresponding frontend release, not floating `:3` or spec `main`:
+`docker/sandbox-kit:3.0.0-m.13@sha256:922fd778877714b2353de978c4993b81fe2e1908793630205eedbd7229ca0a1f`.
+This is the amd64/arm64 OCI image index for that tag. The matching
+[spec milestone](https://github.com/docker/sandbox-kit-spec/tree/v3.0.0-m.13) is
+the dependency vendored by the Sandboxes consumer (`go.mod` and `vendor/modules.txt`).
 
 The Kit keeps host-agent Git signing optional and bounded inline rather than
-composing the official [`git-signing@1.0.0` mixin](https://github.com/docker/sandbox-kit-spec/blob/d841decb96d9d676a3813ad46cd05583591cdcb3/examples/git-signing/git-signing.yaml)
+composing the official [`git-signing@1.0.0` mixin](https://github.com/docker/sandbox-kit-spec/blob/cc033f80d58bb9516db1c26b71a3ce8184100fd0/examples/git-signing/git-signing.yaml)
 by default. That mixin requires `ssh-agent@1` and enables missing Git signing
 defaults, changing this Kit's default authority and behavior. The published [`sbx/git-ssh-sign-kit:latest`](https://hub.docker.com/r/sbx/git-ssh-sign-kit)
 artifact is schema v2 (manifest `sha256:003e6d1d9e4381f058cc1a3336cf1c8d539af02ddb9ebb0edb0405631a2f4ece`),
@@ -106,8 +98,8 @@ alternate context placement. Do not strip derived package metadata for an older
 consumer or silently widen optional permissions.
 
 For a deliberate creation-time opt-in, the official
-[`git-signing`](https://github.com/docker/sandbox-kit-spec/blob/d841decb96d9d676a3813ad46cd05583591cdcb3/examples/git-signing/git-signing.yaml)
-and [`github-ssh`](https://github.com/docker/sandbox-kit-spec/blob/d841decb96d9d676a3813ad46cd05583591cdcb3/examples/github-ssh/github-ssh.yaml)
+[`git-signing`](https://github.com/docker/sandbox-kit-spec/blob/cc033f80d58bb9516db1c26b71a3ce8184100fd0/examples/git-signing/git-signing.yaml)
+and [`github-ssh`](https://github.com/docker/sandbox-kit-spec/blob/cc033f80d58bb9516db1c26b71a3ce8184100fd0/examples/github-ssh/github-ssh.yaml)
 source mixins can be added to this published workload using a consumer that
 supports repeated `--kit` source refs **and has capability-selection policy
 accepting only `agent-context@2`**. These official sources declare both optional
@@ -121,7 +113,7 @@ include both mixins as shown; use the published
 repository root as build context):
 
 ```sh
-SPEC_SHA=d841decb96d9d676a3813ad46cd05583591cdcb3
+SPEC_SHA=cc033f80d58bb9516db1c26b71a3ce8184100fd0
 sbx create --name async-agent-signing \
   --kit "git+https://github.com/docker/sandbox-kit-spec.git#ref=$SPEC_SHA&dir=examples/git-signing" \
   "$KIT_REF" "$workspace"
@@ -140,11 +132,11 @@ installs GitHub host keys; it is not general SSH access. Using both repeats the
 signing bounds, which the v3 merger unions and marks required. Host approval and
 SSH-agent availability remain required. These `--kit` source refs are optional
 additions: neither is in this Kit's published workload unless explicitly added.
-The CLI resolves/builds each pinned Git source through its Kit frontend/BuildKit
-path, distinct from the published workload's root-context Buildx build. A v3
+The CLI resolves the specified Git source separately from the published
+workload’s root-context Buildx build. A v3
 `kind: set` can pin only published registry refs (with digests when published),
 not Git source refs; publish a set first if the composition needs a reusable
-immutable registry reference. See [v3 set reference rules](https://github.com/docker/sandbox-kit-spec/blob/d841decb96d9d676a3813ad46cd05583591cdcb3/docs/spec/SPEC-v3.md#34-kit-set).
+immutable registry reference. See [v3 set reference rules](https://github.com/docker/sandbox-kit-spec/blob/cc033f80d58bb9516db1c26b71a3ce8184100fd0/docs/spec/SPEC-v3.md#34-kit-set).
 
 ## Run
 
@@ -318,7 +310,7 @@ killing existing work, including after restart. Retain original team inputs or
 create a separate sandbox/state base deliberately. Context/skills, if configured
 by the team, remain live discovery inputs, not frozen file contents.
 
-The spec's [creation-time environment expansion](https://github.com/docker/sandbox-kit-spec/blob/d841decb96d9d676a3813ad46cd05583591cdcb3/docs/spec/SPEC-v3.md#61-final-container-environment)
+The spec's [creation-time environment expansion](https://github.com/docker/sandbox-kit-spec/blob/cc033f80d58bb9516db1c26b71a3ce8184100fd0/docs/spec/SPEC-v3.md#61-final-container-environment)
 persists team/model/state argv for restart. Hook inheritance is deny-by-default:
 the descriptor lists `IS_SANDBOX` (with legacy `SANDBOX_VM_ID`), credential sentinels, proxy/CA settings, approved SSH socket,
 config/tool paths and sandbox detection names explicitly; shell baseline is
@@ -406,6 +398,7 @@ the sandbox with a reviewed Kit descriptor.
 | --- | --- | --- | --- |
 | Network policy and OpenAI/Anthropic credentials | Required | Proxy-managed model API requests to the exact hosts below | Guest-visible provider keys or other egress |
 | Google/GitHub credentials | Optional (requested) | Proxy-managed requests to the exact hosts below | Other providers, GitHub Enterprise, or wildcard injection |
+| Session storage (`host-mount@1`) | Required | Kit-specific host-backed directory for the shared session database | Mounting arbitrary host paths or sharing API tokens |
 | Headless and interactive agent sessions | Optional (requested) | Resume, continue, prompt, and list through the managed API | Starting a second local server or database |
 | Context and skills | Optional (requested) | Workspace context discovery and readonly skills mount | Filesystem isolation or trusted skill execution |
 | Git identity | Optional (requested) | Git author attribution | Authentication or signing configuration |
@@ -414,7 +407,8 @@ the sandbox with a reviewed Kit descriptor.
 | Lifecycle and long-running process | Required | Start the managed API and keep the sandbox alive while it runs | Process supervision or recovery of interrupted work |
 | Team edit | Creation argument (`off`) | Trusted team YAML edits when creation-time authority is granted | Per-agent grants or elevation after creation |
 | ACP protocol integration | Optional (requested) | Stdio ACP v1 bridge with workspace/team-scoped list, load and resume of shared managed history | A second runtime/database, client-owned filesystem tools, or modal elicitation |
-| Host browser, Docker, registry auth, host services, retained volumes | Default off; separate source mixins | Only the explicitly selected integration below | No implicit host socket, host filesystem mount, or wildcard registry/service grant |
+| Guest Docker daemon | Optional (requested); separate mixin makes it required | Private engine when supported and approved | Access to the host Docker socket |
+| Host browser, registry auth, host services, retained volumes | Default off; separate source mixins | Only the explicitly selected integration below | Arbitrary host mounts or wildcard registry/service grants |
 | GitHub SSH authentication | Not requested by default | Separate official mixin | No unrestricted SSH authentication |
 
 | Service | Requirement | Guest sentinel | Exact injection hosts |
@@ -571,12 +565,18 @@ once selected their requests are required and fail closed if unsupported or
 unapproved. The Docker mixin makes the base's optional request required for
 workloads that cannot operate without Docker.
 
+**Consumer support is narrower than schema validity.** In the inspected Sandboxes
+revision, `sandboxlib/kit` and `sandboxd/internal/runtimekit` accept ACP, but
+the Runtime backend does not advertise `dockerd@1`, `docker-auth@1` or
+`host-port@1`. The base's optional Docker request is skipped there; explicitly
+selecting one of those required opt-ins must fail rather than granting a fallback.
+
 The commands below are examples only: they create sandboxes and request access,
 so run them only after reviewing the effective permission surface. They do not
 publish or build the workload. Use an already published immutable `$KIT_REF`
 containing these changes, a real `$workspace`, and a v3 consumer supporting local
-source mixins and `--kit-arg`. Run from this checkout's root. SBX may resolve the
-metadata-only mixin sources through its frontend/BuildKit path. The workload
+source mixins and `--kit-arg`. Run from this checkout's root. The inspected SBX CLI recognizes these
+declaration-only mixins and can package their metadata without Docker or a companion recipe. The workload
 still uses the published reference, **not** `sbx run kit/`.
 
 ```sh
@@ -633,7 +633,7 @@ v3 set. This change publishes nothing.
   `dockerd@1` expresses the base's intent optionally; the selected Docker mixin
   instead requires it, with `requires: [deb/docker-ce]` so a composition lacking
   packaged engine tooling refuses. Under pinned spec §7.1 and §9.5 and the
-  [`dockerd@1` Composition contract](https://github.com/docker/sandbox-kit-spec/blob/d841decb96d9d676a3813ad46cd05583591cdcb3/docs/spec/capabilities/com.docker.sandbox/dockerd%401.md#composition),
+  [`dockerd@1` Composition contract](https://github.com/docker/sandbox-kit-spec/blob/cc033f80d58bb9516db1c26b71a3ce8184100fd0/docs/spec/capabilities/com.docker.sandbox/dockerd%401.md#composition),
   these contributions collapse to **one**
   required request, not two daemons: presence unions, required wins over optional,
   and `autoStart` is true if any contribution says true or omits it. When granted,
@@ -705,17 +705,41 @@ print the token, reset its state to fix an error, or attach a second DB owner.
 
 ### Managed-backed ACP
 
-The optional `acp@1` declaration names the existing `async-agent-kit` provide,
-uses `/opt/async-agent/acp.sh` as a complete stdio command without a TTY, and
-speaks protocol major 1. It attaches to the same authenticated lifecycle-owned
-API using creation-bound team/workspace/state, rather than starting standalone
-`serve acp` or opening another SQLite/runtime owner. Unsupported consumers may
-omit the declaration. The ordinary TUI/headless entrypoint and stdio launcher
-behavior are unchanged.
+To connect with a Sandboxes Runtime API client, open
+`POST /sandbox/{name}/agent/session` with `Connection: Upgrade`, `Upgrade: tcp`
+and this JSON body:
+
+```json
+{"verb":"acp","agent":"async-agent-kit"}
+```
+
+`agent` selects the unversioned name in the workload's `provides`
+(`async-agent-kit@0.1.0` by default). It is not the image repository `kagent`, the versioned provide, or the `docker-agent`
+binary. The [v3 `acp@1` declaration](https://github.com/docker/sandbox-kit-spec/blob/v3.0.0-m.13/docs/spec/capabilities/com.docker.sandbox/acp%401.md)
+is optional and grants no permissions. The daemon reads the selected declaration
+and runs `command: ["/opt/async-agent/acp.sh"]` directly as the workload user,
+not as an argument to the TUI entrypoint. Omit `mode`, `args` and `start_command`.
+The agent-session API (`sandboxapi/openapi.yaml` in the Sandboxes repo)
+keeps stdin open and allocates **no TTY**. After HTTP 101, write ACP v1 JSON-RPC
+to stdin; demultiplex the Docker `stdcopy` response before feeding stdout to
+the ACP client. Keep stderr separate. `sandboxapi.AttachAgentSession` handles
+the upgrade. An unsupported backend or omitted optional ACP entry cannot serve
+this verb.
+
+At creation, the consumer expands the entry's `env` from the Kit's final
+`ASYNC_AGENT_KIT_TEAM` and `ASYNC_AGENT_KIT_STATE_DIR`. The daemon overlays
+these on connection-supplied env, so the caller cannot replace either binding.
+The launcher resolves the team against the startup workspace, even when the
+connection's `working_dir` is a subdirectory. An explicit working directory
+must be inside the workspace (after resolving symlinks); it narrows the ACP
+session scope. `serve acp --managed-api --managed-api-attach` uses the same
+authenticated lifecycle-owned API rather than bootstrapping a private server.
+Closing stdin ends the bridge; it does not stop that API. The ordinary
+TUI/headless image entrypoint stays unchanged.
 
 ACP sessions share the API's durable history with Kit headless and TUI sessions,
 not a separate ACP database. An attached client can list, load and resume
-root sessions within the configured workspace, including its authorized
+root sessions within the connection’s directory and its authorized
 subdirectories, whose persisted team/source matches the connection, including
 sessions created in the TUI. Paths are canonically checked; symlinks escaping
 the workspace, child sessions and other teams are not included. This is not an
@@ -760,20 +784,17 @@ second local runtime or database owner is created.
 
 ### Upgrade boundaries
 
-The prior frontend source pin was `210ccc3aa393fc67295cc4058ba3d65c6f98be92`.
-The new schema remains v3. It adds `agent-context@2`, `host-port@1`,
-`dockerd@1`, `docker-auth@1`, `open-url@1`, and `auto-restart@1`; existing
-contracts add port address families, retained-volume lifetime, authoritative
-sandbox environment, strict NUL checks, credential rendering rules, and
-`args.buildSecret` for BuildKit secret mounts. Named build contexts are also
-supported. Existing headless/interactive session argv contracts are unchanged.
+The m.13 frontend and consumer understand both headless and interactive session
+verbs. ACP is a separate complete-command declaration; it does not change either
+verb's argv or require a new network endpoint. Upgrading a published image does
+not retrofit a previously created sandbox's admitted declarations.
 
 Context, optional host/runtime recovery and managed-backed ACP are declared
 in the workload, along with optional Docker elevation and a guest-private engine.
 The required-Docker mixin enforces that existing intent when Docker is essential.
 Browser opening, host services, registry authentication and retained private
 volumes are separate default-off mixins, never implicitly selected by this
-workload. Host filesystem sharing remains unrequested.
+workload. The existing session-history host mount is unchanged; ACP adds no mounts.
 `buildSecret` is available for future private build inputs, not needed by this
 recipe. These contracts are draft-stage changes within schema v3: use matching
 readers and runtime handlers. Upgrading a frontend does not establish runtime
@@ -782,45 +803,41 @@ support or add capabilities to existing published Kits/sandboxes.
 ## Offline checks
 
 ```sh
-sh -n kit/launch.sh kit/start.sh kit/acp.sh
+for script in kit/*.sh; do sh -n "$script" || exit; done
 go test -count=1 ./tests/kit
 go vet ./tests/kit
+task kit:acp-smoke
 ```
 
-Tests cover launcher behavior, team/models, provider grants, optional integration
-contracts, packaged global context hooks for bundled/custom teams, synthetic
-host context/skills discovery, diagnostics, settings and
-build-input isolation. They do not prove live SBX permission enforcement, daemon
-hook timing, proxy authentication or model entitlement.
+`kit:acp-smoke` builds a temporary local CLI and runs the startup and ACP
+scripts with isolated paths and an ephemeral loopback port. It negotiates ACP
+v1, creates/lists a session, closes the bridge and confirms the ordinary managed
+session list sees that same session. No Docker daemon, provider credentials or
+model calls are needed. It is not a sandbox creation or a built-image test.
 
-### Authoritative schema check
+### Check the exact consumer and schema
 
-The updated descriptor was also validated against all 29 JSON Schema files at
-`d841decb96d9d676a3813ad46cd05583591cdcb3`, fetched as data from
-`https://raw.githubusercontent.com/docker/sandbox-kit-spec/<commit>/schema/`.
-To repeat with a separately obtained checkout at that exact commit and locally
-installed Node `ajv` and `js-yaml` packages, run from this repository root:
+From this worktree's root:
 
 ```sh
-SPEC_DIR=/path/to/sandbox-kit-spec node tests/kit/validate-schema.cjs
+SANDBOXES_DIR=/path/to/sandboxes task kit:validate
 ```
 
-The check validates all six authored descriptors, structurally expands example
-create arguments, rejects missing/invalid registry and host-service inputs, and
-schema-checks every one of the 32 selection subsets after bounded reconciliation
-of the overlapping Docker, network-policy and lifecycle declarations under pinned
-§9.5. It asserts exactly one Docker request, optional without the Docker mixin
-and required with it; it also covers Docker auto-start union and required-wins
-cases. This is not a general capability merger and does not prove the consumer's
-implementation, package resolution or live permission gates.
-Declaration-only `kind: mixin` sources need no Dockerfile or filesystem recipe
-under the pinned spec (§3.5); each directory has exactly one descriptor. Their
-required inputs must still be supplied at create.
+Use the Sandboxes checkout pinning `github.com/docker/sandbox-kit-spec/v3`
+`v3.0.0-m.13`, its `vendor/` and its Go toolchain. The consumer vendors Go
+validation code, not JSON Schema files. For the separate JSON Schema check,
+install Node 18+ with `ajv@8`, `ajv-formats` and `js-yaml` and either populate the Go module cache
+with `go mod download github.com/docker/sandbox-kit-spec/v3@v3.0.0-m.13`,
+or set `SPEC_DIR` to a checkout of that release.
+The task uses these local inputs without building or publishing an image.
+It checks the workload and all five declaration-only opt-ins, including their
+argument expansion, the 32 possible opt-in combinations and the daemon command
+selected for this ACP provide. It does not assert that all valid combinations
+are supported or approved by a particular backend. The spec check does not
+inspect the workload image’s package database (including the Docker mixin’s
+`deb/docker-ce` requirement).
 
-No remote code is executed by that check; after obtaining the schema data it can
-run offline. Some Ajv installations warn about the optional `iconUrl` URI format;
-this descriptor has no `iconUrl`. Static schema validation is not a frontend
-build, artifact conformance verdict, or live runtime test. After a local OCI
-build, `kit-tck validate --layout <unpacked-oci-layout> <tag>` checks the built
-artifact without a registry. Runtime conformance is separate and must not be
-inferred from either check.
+Artifact conformance is a separate check: after building a local OCI layout,
+run `kit-tck validate --layout <unpacked-oci-layout> <tag>`. Neither schema nor
+artifact validation proves live sandbox permissions, credential injection or
+model entitlement.

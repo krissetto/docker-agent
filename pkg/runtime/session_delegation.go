@@ -70,7 +70,7 @@ func (r *LocalRuntime) delegationRoot(state delegationPolicyState) (delegationPo
 			}
 		}
 		if r.sessionStore != nil {
-			stored, err := r.sessionStore.GetSession(r.lifetime(), state.parentID)
+			stored, err := session.ReadSessionMetadata(r.lifetime(), r.sessionStore, state.parentID)
 			if err == nil {
 				state = delegationState(stored)
 				continue

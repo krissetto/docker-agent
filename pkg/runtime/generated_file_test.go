@@ -343,6 +343,11 @@ func (s *countingStore) GetSession(ctx context.Context, id string) (*session.Ses
 	return s.Store.GetSession(ctx, id)
 }
 
+func (s *countingStore) GetSessionMetadata(ctx context.Context, id string) (*session.Session, error) {
+	s.getSessions++
+	return session.ReadSessionMetadata(ctx, s.Store, id)
+}
+
 func (s *countingStore) LookupGeneratedFile(ctx context.Context, sessionID, relPath string) (*session.GeneratedFile, error) {
 	s.lookups++
 	return s.Store.(session.GeneratedMediaManifest).LookupGeneratedFile(ctx, sessionID, relPath)

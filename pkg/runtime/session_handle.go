@@ -389,7 +389,7 @@ func (r *LocalRuntime) createSession(ctx context.Context, sess *session.Session,
 	var stored *session.Session
 	var storedErr error
 	if r.sessionStore != nil {
-		stored, storedErr = r.sessionStore.GetSession(ctx, sess.ID)
+		stored, storedErr = readSessionOwnHistory(ctx, r.sessionStore, sess.ID)
 		if storedErr != nil && !errors.Is(storedErr, session.ErrNotFound) {
 			return nil, storedErr
 		}

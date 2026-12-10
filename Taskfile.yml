@@ -31,6 +31,26 @@ tasks:
           --tag "$repository:$GIT_COMMIT" \
           --push
 
+  kit:validate:
+    desc: Check the six Kit descriptors against the pinned schema and Sandboxes consumer (no image build)
+    cmds:
+      - |
+        set -eu
+        : "${SANDBOXES_DIR:?Set SANDBOXES_DIR to the Sandboxes checkout with its v3.0.0-m.13 vendor tree}"
+        go -C "$SANDBOXES_DIR" run -mod=vendor "$PWD/tests/kit/testdata/validate-kit.go" "$PWD/kit"
+        node tests/kit/validate-schema.cjs
+
+  kit:acp-smoke:
+    desc: Build a local CLI and check the Kit's managed ACP stdio path (no image or model calls)
+    platforms: [linux, darwin]
+    cmds:
+      - |
+        set -eu
+        dir=$(mktemp -d)
+        trap 'rm -rf "$dir"' EXIT
+        go build -tags no_audio -o "$dir/docker-agent" .
+        KIT_TEST_BINARY="$dir/docker-agent" go test -count=1 -run '^TestKitACPStdio$' ./tests/kit
+
   default:
     desc: Run lint, test, and build
     aliases: [dev]

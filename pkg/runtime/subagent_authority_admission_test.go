@@ -96,6 +96,15 @@ func (s *childAdmissionBarrierStore) GetSession(ctx context.Context, id string) 
 	return s.Store.GetSession(ctx, id)
 }
 
+func (s *childAdmissionBarrierStore) GetSessionMetadata(ctx context.Context, id string) (*session.Session, error) {
+	if id == s.parent && s.armed.Load() {
+		s.once.Do(func() { s.entered <- ctx })
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return session.ReadSessionMetadata(ctx, s.Store, id)
+}
+
 func (s *childAdmissionBarrierStore) AdmitChild(ctx context.Context, a session.ChildAdmission) error {
 	s.admissions.Add(1)
 	return s.CoordinationStore.AdmitChild(ctx, a)

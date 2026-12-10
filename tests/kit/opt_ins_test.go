@@ -19,7 +19,7 @@ func optIn(t *testing.T, name string) map[string]any {
 	require.NoError(t, err)
 	var d map[string]any
 	require.NoError(t, yaml.Unmarshal(raw, &d))
-	assert.True(t, strings.HasPrefix(string(raw), "# syntax=docker/sandbox-kit:d841dec@sha256:"))
+	assert.True(t, strings.HasPrefix(string(raw), "# syntax=docker/sandbox-kit:3.0.0-m.13@sha256:922fd778877714b2353de978c4993b81fe2e1908793630205eedbd7229ca0a1f\n"))
 	assert.Equal(t, "mixin", d["kind"])
 	for _, rawCap := range d["capabilities"].([]any) {
 		c := rawCap.(map[string]any)
@@ -142,6 +142,11 @@ func TestKitManagedACP(t *testing.T) {
 	assert.True(t, acp.Optional)
 	assert.Equal(t, "async-agent-kit", acp.Config.Fields["agent"])
 	assert.Equal(t, []any{"/opt/async-agent/acp.sh"}, acp.Config.Fields["command"])
+	assert.EqualValues(t, 1, acp.Config.Fields["protocolVersion"])
+	assert.Equal(t, map[string]any{
+		"ASYNC_AGENT_KIT_TEAM":      "${{ kit.env.ASYNC_AGENT_KIT_TEAM }}",
+		"ASYNC_AGENT_KIT_STATE_DIR": "${{ kit.env.ASYNC_AGENT_KIT_STATE_DIR }}",
+	}, acp.Config.Fields["env"])
 	home, workspace := kitScriptFixture(t, "acp.sh")
 	require.NoError(t, os.WriteFile(filepath.Join(home, "hackerspace.yaml"), []byte("agents: {}"), 0600))
 	cmd := exec.CommandContext(t.Context(), "/bin/sh", filepath.Join(home, "acp.sh"))

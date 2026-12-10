@@ -51,9 +51,16 @@ func (d *sessionDriver) ensureHistory(ctx context.Context) error {
 		}
 		loading := make(chan struct{})
 		history.load = loading
+		isChild := d.sess != nil && d.sess.ParentID != ""
 		d.mu.Unlock()
 
-		stored, err := d.r.sessionStore.GetSession(ctx, d.identityID)
+		var stored *session.Session
+		var err error
+		if isChild {
+			stored, err = readSessionOwnHistory(ctx, d.r.sessionStore, d.identityID)
+		} else {
+			stored, err = d.r.sessionStore.GetSession(ctx, d.identityID)
+		}
 		if err == nil && stored.ItemCount() != history.total {
 			err = &SessionError{Kind: SessionErrorConflict, SessionID: d.identityID, Operation: "load_history"}
 		}

@@ -258,8 +258,8 @@ func TestSessionViewAncestryAtCapacityPreservesArchivedChildBeyondSpawnDepth(t *
 	}
 	assert.Len(t, store.metadataReads, count+1, "ancestry metadata and canonical root identity are read without transcripts")
 	assert.Equal(t, chain[0].ID, store.metadataReads[count], "the root is revalidated after ancestry discovery")
-	assert.Len(t, store.ownHistoryReads, 1, "only the selected child transcript is hydrated separately")
-	assert.Len(t, store.reads, 2*count+1, "metadata ancestry, root identity/history and descendant preflight remain bounded")
+	assert.Len(t, store.ownHistoryReads, count, "selected child and descendant preflight read own histories without recursing")
+	assert.Len(t, store.reads, count+2, "metadata ancestry and root identity/history remain bounded without recursive descendant reads")
 	prepared.Abort()
 	assertAncestryViewUnpublished(t, rt, store, before)
 	records, err := store.LoadChildren(t.Context(), chain[0].ID)

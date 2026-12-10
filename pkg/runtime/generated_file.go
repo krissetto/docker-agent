@@ -159,7 +159,7 @@ func (r *LocalRuntime) generatedFileWorkspaceRoot(ctx context.Context, ownerID s
 	if r.sessionStore == nil {
 		return "", fmt.Errorf("%w: no session store to resolve the owner workspace", ErrGeneratedFileUnavailable)
 	}
-	owner, err := r.sessionStore.GetSession(ctx, ownerID)
+	owner, err := session.ReadSessionMetadata(ctx, r.sessionStore, ownerID)
 	if err != nil {
 		return "", fmt.Errorf("%w: loading owner session: %w", ErrGeneratedFileUnavailable, err)
 	}

@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
-cd "${WORKSPACE_DIR:-$PWD}"
+unset CDPATH
+cd -P -- "${WORKSPACE_DIR:-$PWD}"
 team=$1
 state=$2
 model=$3

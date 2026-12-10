@@ -423,7 +423,7 @@ func (s *Server) createCanonicalSession(c echo.Context) error {
 		// create into replacing a durable identity. POST create is never attach.
 		unlock := s.sm.sessionRestoreLocks.lock(req.SessionID)
 		defer unlock()
-		if _, err := s.sm.sessionStore.GetSession(c.Request().Context(), req.SessionID); err == nil {
+		if _, err := session.ReadSessionMetadata(c.Request().Context(), s.sm.sessionStore, req.SessionID); err == nil {
 			return sessionHTTPError(&runtime.SessionError{Kind: runtime.SessionErrorConflict, SessionID: req.SessionID, Operation: "create_session"})
 		} else if !errors.Is(err, session.ErrNotFound) {
 			return sessionHTTPError(err)

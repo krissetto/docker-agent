@@ -85,6 +85,14 @@ func TestStartupTeamSelection(t *testing.T) {
 		assert.Equal(t, expected, strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"))
 		assert.NoFileExists(t, filepath.Join(workspace, "INJECTED"))
 	}
+	alias := filepath.Join(home, "workspace-alias")
+	require.NoError(t, os.Symlink(workspace, alias))
+	cmdAlias := exec.CommandContext(t.Context(), "/bin/sh", filepath.Join(home, "start.sh"), "team.yaml", home+"/private", "", "off")
+	cmdAlias.Dir = home
+	cmdAlias.Env = append(os.Environ(), "WORKSPACE_DIR="+alias, "CDPATH="+home)
+	outAlias, err := cmdAlias.CombinedOutput()
+	require.NoError(t, err, string(outAlias))
+	assert.Equal(t, []string{workspace, "serve", "api", "--managed-api", "--managed-api-listen-host", "0.0.0.0", "--managed-api-listen-port", "9182", "--working-dir", workspace, "--managed-session-dir", "/home/agent/async-agent-sessions", "--managed-api-state-dir", home + "/private", "--team-edit", "off", "--", filepath.Join(workspace, "team.yaml")}, strings.Split(strings.TrimSuffix(string(outAlias), "\x00"), "\x00"))
 	require.NoError(t, os.WriteFile(filepath.Join(workspace, "hackerspace.yaml"), []byte("agents: {}"), 0600))
 	cmd := exec.CommandContext(t.Context(), "/bin/sh", filepath.Join(home, "start.sh"), "auto", home+"/private", "", "off")
 	cmd.Dir = workspace

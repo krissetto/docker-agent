@@ -497,7 +497,7 @@ func (m *subagentManager) admitChildAttempt(ctx context.Context, parent, child *
 	}
 	parentAgent := grantor.Name()
 	if m.r.sessionStore != nil {
-		if _, err := m.r.sessionStore.GetSession(ctx, parent.ID); errors.Is(err, session.ErrNotFound) {
+		if _, err := session.ReadSessionMetadata(ctx, m.r.sessionStore, parent.ID); errors.Is(err, session.ErrNotFound) {
 			if bound, _ := parent.Attribute(SessionAgentAttribute); bound == "" {
 				parent.SetAttribute(SessionAgentAttribute, parentAgent)
 				parent.SetAttribute(SessionAgentIDAttribute, configuredAgentID(tm, parentAgent))
@@ -1281,7 +1281,7 @@ func (m *subagentManager) ensureChildDriverAttempt(ctx context.Context, id subag
 			return fail(errors.New("session snapshot and store are unavailable"))
 		}
 		var err error
-		loaded, err = m.r.sessionStore.GetSession(ctx, sessionID)
+		loaded, err = readSessionOwnHistory(ctx, m.r.sessionStore, sessionID)
 		if err != nil {
 			return fail(err)
 		}
@@ -1601,7 +1601,7 @@ func (m *subagentManager) Read(id subagent.NodeID) (childRead, bool) {
 			d.mu.Unlock()
 		}
 	} else if m.r.sessionStore != nil {
-		snapshot.session, _ = m.r.sessionStore.GetSession(m.r.lifetime(), snapshot.sessionID)
+		snapshot.session, _ = readSessionOwnHistory(m.r.lifetime(), m.r.sessionStore, snapshot.sessionID)
 	}
 	if snapshot.session != nil {
 		snapshot.result = ownAssistantResult(snapshot.session)
@@ -1900,4 +1900,14 @@ func (r *LocalRuntime) subagentAttachInfo(id subagent.NodeID, initialize bool) (
 // subagent even when no tab is open for that session.
 func (r *LocalRuntime) SubagentNodeForSession(sessionID string) (subagent.NodeID, bool) {
 	return r.subagents.nodeForSession(sessionID)
+}
+
+// readSessionOwnHistory reads a session's own transcript without recursively
+// hydrating embedded sub-sessions when the store supports OwnHistoryStore,
+// falling back to GetSession only for legacy stores.
+func readSessionOwnHistory(ctx context.Context, store session.Store, id string) (*session.Session, error) {
+	if reader, ok := store.(session.OwnHistoryStore); ok {
+		return reader.GetSessionOwnHistory(ctx, id)
+	}
+	return store.GetSession(ctx, id)
 }

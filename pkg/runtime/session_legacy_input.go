@@ -240,7 +240,7 @@ func (d *sessionDriver) legacyBatch(ctx context.Context, key string, identity []
 				}
 				duplicate = receipt.Duplicate
 			}
-			stored, err = d.r.sessionStore.GetSession(ctx, d.identityID)
+			stored, err = readSessionOwnHistory(ctx, d.r.sessionStore, d.identityID)
 			if err != nil {
 				return err
 			}

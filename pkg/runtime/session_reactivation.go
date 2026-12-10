@@ -95,7 +95,7 @@ func (h *sessionHandle) reactivateStoppedView(ctx context.Context, msg QueuedMes
 				if !matched {
 					return err
 				}
-				stored, loadErr := h.runtime.sessionStore.GetSession(reconcileCtx, h.sessionID)
+				stored, loadErr := readSessionOwnHistory(reconcileCtx, h.runtime.sessionStore, h.sessionID)
 				if loadErr != nil {
 					return err
 				}

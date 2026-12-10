@@ -1685,7 +1685,9 @@ func (r *LocalRuntime) sessionLookup() session.Lookup {
 	if r.sessionStore == nil {
 		return nil
 	}
-	return r.sessionStore.GetSession
+	return func(ctx context.Context, id string) (*session.Session, error) {
+		return session.ReadSessionMetadata(ctx, r.sessionStore, id)
+	}
 }
 
 // recordGeneratedFile writes one manifest record after a successful write.

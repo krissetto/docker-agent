@@ -585,7 +585,7 @@ func canonicalSessionDeleted(ctx context.Context, registry runtime.SessionRuntim
 	if !errors.As(err, &sessionErr) || sessionErr.Kind != runtime.SessionErrorNotFound {
 		return false
 	}
-	_, err = store.GetSession(ctx, id)
+	_, err = session.ReadSessionMetadata(ctx, store, id)
 	return errors.Is(err, session.ErrNotFound)
 }
 

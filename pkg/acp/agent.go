@@ -676,7 +676,7 @@ func (a *Agent) ResumeSession(ctx context.Context, params acp.ResumeSessionReque
 		}
 		defer prepared.Abort()
 		info := prepared.Info()
-		root, sourceErr := a.sessionStore.GetSession(ctx, info.RootSessionID)
+		root, sourceErr := session.ReadSessionMetadata(ctx, a.sessionStore, info.RootSessionID)
 		if sourceErr == nil {
 			sourceErr = a.validateResumeSource(root)
 		}
@@ -1232,7 +1232,7 @@ func (a *Agent) sessionListPaths(ctx context.Context, sessionID string) (string,
 
 	cwd := a.defaultWorkingDir()
 	if a.sessionStore != nil {
-		if sess, err := a.sessionStore.GetSession(ctx, sessionID); err == nil && sess.WorkingDir != "" {
+		if sess, err := session.ReadSessionMetadata(ctx, a.sessionStore, sessionID); err == nil && sess.WorkingDir != "" {
 			cwd = sess.WorkingDir
 		}
 	}

@@ -167,7 +167,9 @@ func (m *subagentManager) preflightRestoreForTeam(ctx context.Context, rootSess 
 			node := snap.Node
 			var childSess *session.Session
 			if node.SessionID != "" && m.r.sessionStore != nil {
-				read := m.r.sessionStore.GetSession
+				read := func(ctx context.Context, id string) (*session.Session, error) {
+					return readSessionOwnHistory(ctx, m.r.sessionStore, id)
+				}
 				if metadataOnly {
 					read = func(ctx context.Context, id string) (*session.Session, error) {
 						return session.ReadSessionMetadata(ctx, m.r.sessionStore, id)

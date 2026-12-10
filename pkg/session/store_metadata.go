@@ -28,7 +28,7 @@ func (s *Session) MetadataSnapshot() *Session {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return &Session{
-		ID: s.ID, ParentID: s.ParentID, Title: s.Title, AgentName: s.AgentName, AgentID: s.AgentID, WorkingDir: s.WorkingDir,
+		ID: s.ID, ParentID: s.ParentID, Origin: s.Origin, Title: s.Title, AgentName: s.AgentName, AgentID: s.AgentID, WorkingDir: s.WorkingDir,
 		Attributes: maps.Clone(s.Attributes), AgentModelOverrides: maps.Clone(s.AgentModelOverrides), AsyncSubagent: s.AsyncSubagent,
 	}
 }
