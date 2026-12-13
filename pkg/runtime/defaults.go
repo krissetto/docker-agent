@@ -45,6 +45,7 @@ const (
 	defaultMaxActiveDescendantsRoot = 100
 	defaultMaxSubagentDepth         = 3
 	defaultMaxSubagentMailbox       = 64
+	defaultMaxRestoredTreeNodes     = 65536
 )
 
 // toolsChangedTimeout bounds how long a single MCP-tool-change refresh

@@ -280,26 +280,31 @@ func (r *LocalRuntime) RestoreSubagentTree(ctx context.Context, sess *session.Se
 }
 
 func (m *subagentManager) canonicalSnapshot(ctx context.Context, root *session.Session, legacy subagent.Snapshot) (subagent.Snapshot, []session.ChildRecord, error) {
-	return m.canonicalSnapshotWithLimit(ctx, root, legacy, -1)
+	return m.canonicalSnapshotWithLimit(ctx, root, legacy, -1, -1)
 }
 
-// canonicalSnapshotWithLimit bounds detached view hydration, including stopped
-// history, independently of driver residency. A negative limit retains general
-// Restore's existing behavior; view preparation always supplies a finite limit.
-func (m *subagentManager) canonicalSnapshotWithLimit(ctx context.Context, root *session.Session, legacy subagent.Snapshot, limit int) (subagent.Snapshot, []session.ChildRecord, error) {
-	capacityError := func() error {
+// canonicalSnapshotWithLimit bounds detached view hydration separately for
+// total tree size (totalLimit, including stopped history) and non-stopped
+// resident candidates (liveLimit). Negative limits disable the corresponding
+// bound; view preparation always supplies a finite totalLimit.
+func (m *subagentManager) canonicalSnapshotWithLimit(ctx context.Context, root *session.Session, legacy subagent.Snapshot, totalLimit, liveLimit int) (subagent.Snapshot, []session.ChildRecord, error) {
+	capacityError := func(limit int) error {
 		return &SessionError{Kind: SessionErrorCapacity, SessionID: root.ID, Operation: "restore_tree", Reason: SessionErrorReasonLimit, Limit: limit}
 	}
-	if limit >= 0 {
+	bounded := totalLimit >= 0 || liveLimit >= 0
+	if bounded {
 		if err := ctx.Err(); err != nil {
 			return subagent.Snapshot{}, nil, err
 		}
 		// Count before any recursive normalization, merge or construction. Check
 		// widths before copying them so malformed broad trees cannot grow work.
-		if limit == 0 || len(legacy.Nodes) > limit {
-			return subagent.Snapshot{}, nil, capacityError()
+		if totalLimit == 0 || (totalLimit >= 0 && len(legacy.Nodes) > totalLimit) {
+			return subagent.Snapshot{}, nil, capacityError(totalLimit)
 		}
-		count := len(legacy.Nodes)
+		if liveLimit == 0 {
+			return subagent.Snapshot{}, nil, capacityError(liveLimit)
+		}
+		totalCount := len(legacy.Nodes)
 		pending := append([]subagent.NodeSnapshot(nil), legacy.Nodes...)
 		for len(pending) != 0 {
 			if err := ctx.Err(); err != nil {
@@ -307,10 +312,10 @@ func (m *subagentManager) canonicalSnapshotWithLimit(ctx context.Context, root *
 			}
 			node := pending[len(pending)-1]
 			pending = pending[:len(pending)-1]
-			if len(node.Children) > limit-count {
-				return subagent.Snapshot{}, nil, capacityError()
+			if totalLimit >= 0 && len(node.Children) > totalLimit-totalCount {
+				return subagent.Snapshot{}, nil, capacityError(totalLimit)
 			}
-			count += len(node.Children)
+			totalCount += len(node.Children)
 			pending = append(pending, node.Children...)
 		}
 	}
@@ -320,16 +325,43 @@ func (m *subagentManager) canonicalSnapshotWithLimit(ctx context.Context, root *
 	if err != nil {
 		return subagent.Snapshot{}, nil, err
 	}
-	if limit >= 0 {
+	if len(records) == 0 {
+		if liveLimit >= 0 {
+			liveCount := 0
+			pending := append([]subagent.NodeSnapshot(nil), legacy.Nodes...)
+			for len(pending) != 0 {
+				if err := ctx.Err(); err != nil {
+					return subagent.Snapshot{}, nil, err
+				}
+				node := pending[len(pending)-1]
+				pending = pending[:len(pending)-1]
+				if node.Node.State != subagent.NodeStopped {
+					liveCount++
+					if liveCount > liveLimit {
+						return subagent.Snapshot{}, nil, capacityError(liveLimit)
+					}
+				}
+				pending = append(pending, node.Children...)
+			}
+		}
+		return legacy, nil, nil
+	}
+	liveRecords := 1 // include the canonical root
+	if bounded {
 		if err := ctx.Err(); err != nil {
 			return subagent.Snapshot{}, nil, err
 		}
-		if len(records) > limit-1 {
-			return subagent.Snapshot{}, nil, capacityError()
+		if totalLimit >= 0 && len(records) > totalLimit-1 {
+			return subagent.Snapshot{}, nil, capacityError(totalLimit)
 		}
-	}
-	if len(records) == 0 {
-		return legacy, nil, nil
+		for _, record := range records {
+			if record.Node.State != subagent.NodeStopped {
+				liveRecords++
+				if liveLimit >= 0 && liveRecords > liveLimit {
+					return subagent.Snapshot{}, nil, capacityError(liveLimit)
+				}
+			}
+		}
 	}
 	agentName := root.AttributesSnapshot()[SessionAgentAttribute]
 	if agentName == "" {
@@ -373,19 +405,26 @@ func (m *subagentManager) canonicalSnapshotWithLimit(ctx context.Context, root *
 	// A failed multi-row legacy migration is retryable: canonical rows win, but
 	// not-yet-adopted nodes remain in preflight and cannot silently disappear.
 	mergedCount := len(records) + 1 // include the canonical root and every record
+	mergedLiveCount := liveRecords
 	var mergeLegacy func([]subagent.NodeSnapshot) error
 	mergeLegacy = func(nodes []subagent.NodeSnapshot) error {
 		for _, item := range nodes {
-			if limit >= 0 {
+			if bounded {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
 			}
 			if item.Node.ID != rootNode.ID && !known[item.Node.ID] {
-				if limit >= 0 && mergedCount >= limit {
-					return capacityError()
+				if totalLimit >= 0 && mergedCount >= totalLimit {
+					return capacityError(totalLimit)
+				}
+				if liveLimit >= 0 && item.Node.State != subagent.NodeStopped && mergedLiveCount >= liveLimit {
+					return capacityError(liveLimit)
 				}
 				mergedCount++
+				if item.Node.State != subagent.NodeStopped {
+					mergedLiveCount++
+				}
 				children[item.Node.Parent] = append(children[item.Node.Parent], item.Node)
 				known[item.Node.ID] = true
 			}
@@ -400,7 +439,7 @@ func (m *subagentManager) canonicalSnapshotWithLimit(ctx context.Context, root *
 	}
 	var build func(subagent.Node, map[subagent.NodeID]bool) (subagent.NodeSnapshot, error)
 	build = func(node subagent.Node, seen map[subagent.NodeID]bool) (subagent.NodeSnapshot, error) {
-		if limit >= 0 {
+		if bounded {
 			if err := ctx.Err(); err != nil {
 				return subagent.NodeSnapshot{}, err
 			}

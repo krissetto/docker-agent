@@ -213,6 +213,7 @@ type LocalRuntime struct {
 	maxSubagentDepth         int
 	maxPendingMailbox        int
 	maxSessions              int
+	maxRestoredTreeNodes     int
 	maxReplayEvents          int
 	maxReplayBytes           int
 	idleRetention            time.Duration
@@ -401,6 +402,13 @@ func WithSessionResourcePolicy(policy SessionResourcePolicy) Opt {
 // applyResourcePolicy derives the per-limit fields from r.policy. It runs once
 // in NewLocalRuntime after all options compose; hand-built test runtimes must
 // call it too, so a zero policy can never masquerade as "default".
+func (r *LocalRuntime) treeHydrationLimit() int {
+	if r.maxRestoredTreeNodes > 0 {
+		return r.maxRestoredTreeNodes
+	}
+	return max(defaultMaxRestoredTreeNodes, r.maxSessions)
+}
+
 func (r *LocalRuntime) applyResourcePolicy() {
 	r.maxExecutions = r.policy.MaxExecutions
 	r.maxTools = r.policy.MaxTools

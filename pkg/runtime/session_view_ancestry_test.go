@@ -323,7 +323,11 @@ func TestSessionViewTreeHydrationBudgetCountsStoppedHistoryBeforePreflight(t *te
 				return reply(ctx, messages)
 			}
 			rt, owner := coordinationRuntime(t, store, provider, provider)
-			rt.maxSessions = tc.limit
+			if tc.limit == 0 {
+				rt.maxSessions = 0
+			} else {
+				rt.maxRestoredTreeNodes = tc.limit
+			}
 			require.NoError(t, rt.subagentStore.SaveTree(t.Context(), root.ID, snapshot))
 			before := ancestryViewRows(t, store)
 			beforeRecords := append([]session.ChildRecord(nil), store.childRecords...)
@@ -357,4 +361,132 @@ func TestSessionViewTreeHydrationBudgetCountsStoppedHistoryBeforePreflight(t *te
 			assert.Zero(t, providerCalls.Load())
 		})
 	}
+}
+
+func TestSessionViewRestoreAllowsLargeStoppedHistoryWithinLiveCapacity(t *testing.T) {
+	store, chain := ancestryViewChain(t, 1)
+	root := chain[0]
+	rootID := subagent.SessionRootID(root.ID)
+
+	const (
+		stoppedCount = 1347
+		idleCount    = 16
+		failedCount  = 2
+	)
+	totalChildren := stoppedCount + idleCount + failedCount
+	require.Greater(t, totalChildren, DefaultSessionResourcePolicy().MaxSessions)
+
+	snapshot := subagent.Snapshot{
+		Version: subagent.SnapshotVersion,
+		Root:    rootID,
+		Nodes:   []subagent.NodeSnapshot{{Node: subagent.Node{ID: rootID, Agent: "root", State: subagent.NodeIdle}}},
+	}
+
+	addChild := func(id string, state subagent.NodeState) {
+		child := session.New(session.WithID(id), session.WithAgentName("worker"))
+		child.ParentID = root.ID
+		child.SetAttribute(SessionAgentAttribute, "worker")
+		require.NoError(t, store.InMemorySessionStore.AddSession(t.Context(), child))
+		node := subagent.Node{ID: subagent.NodeID(id), SessionID: id, Parent: rootID, Agent: "worker", State: state}
+		store.childRecords = append(store.childRecords, session.ChildRecord{
+			RootSessionID:   root.ID,
+			ParentSessionID: root.ID,
+			Revision:        1,
+			Node:            node,
+		})
+		snapshot.Nodes[0].Children = append(snapshot.Nodes[0].Children, subagent.NodeSnapshot{Node: node})
+	}
+
+	for i := range stoppedCount {
+		addChild(fmt.Sprintf("stopped-%d", i), subagent.NodeStopped)
+	}
+	for i := range idleCount {
+		addChild(fmt.Sprintf("idle-%d", i), subagent.NodeIdle)
+	}
+	for i := range failedCount {
+		addChild(fmt.Sprintf("failed-%d", i), subagent.NodeFailed)
+	}
+
+	rt, owner := coordinationRuntime(t, store, coordinationReply("unused"), coordinationReply("unused"))
+	require.Equal(t, DefaultSessionResourcePolicy().MaxSessions, rt.maxSessions)
+	require.NoError(t, rt.subagentStore.SaveTree(t.Context(), root.ID, snapshot))
+
+	committed, err := RestoreSessionView(t.Context(), owner.Runtime(), root.ID)
+	require.NoError(t, err)
+	require.NotNil(t, committed.Info.Session)
+	restoredTree := committed.Info.Session.GetSubagentTree()
+	require.NotNil(t, restoredTree)
+	require.Len(t, restoredTree.Nodes, 1)
+	assert.Len(t, restoredTree.Nodes[0].Children, totalChildren)
+
+	// Only root + non-stopped children (idle + failed) allocate resident drivers.
+	wantResident := 1 + idleCount + failedCount
+	rt.sessionDrivers.mu.Lock()
+	gotResident := len(rt.sessionDrivers.drivers)
+	rt.sessionDrivers.mu.Unlock()
+	assert.Equal(t, wantResident, gotResident)
+}
+
+func TestSessionViewTreeHydrationRejectsLiveNodesOverMaxSessions(t *testing.T) {
+	store, chain := ancestryViewChain(t, 1)
+	root := chain[0]
+	rootID := subagent.SessionRootID(root.ID)
+
+	for i := range 5 {
+		node := subagent.Node{ID: subagent.NodeID(fmt.Sprintf("idle-%d", i)), Parent: rootID, Agent: "worker", State: subagent.NodeIdle}
+		store.childRecords = append(store.childRecords, session.ChildRecord{
+			RootSessionID:   root.ID,
+			ParentSessionID: root.ID,
+			Revision:        1,
+			Node:            node,
+		})
+	}
+
+	rt, owner := coordinationRuntime(t, store, coordinationReply("unused"), coordinationReply("unused"))
+	rt.maxSessions = 4
+	rt.maxRestoredTreeNodes = 100
+
+	prepared, err := owner.Runtime().(SessionViewPreparer).PrepareSessionView(t.Context(), root.ID)
+	require.Error(t, err)
+	assert.Nil(t, prepared)
+	var typed *SessionError
+	require.ErrorAs(t, err, &typed)
+	assert.Equal(t, SessionErrorCapacity, typed.Kind)
+	assert.Equal(t, SessionOperation("restore_tree"), typed.Operation)
+	assert.Equal(t, SessionErrorReasonLimit, typed.Reason)
+	assert.Equal(t, 4, typed.Limit)
+}
+
+func TestSessionViewRestoreIgnoresStaleLegacyLiveStateWhenCanonicalStopped(t *testing.T) {
+	store, chain := ancestryViewChain(t, 1)
+	root := chain[0]
+	rootID := subagent.SessionRootID(root.ID)
+
+	snapshot := subagent.Snapshot{
+		Version: subagent.SnapshotVersion,
+		Root:    rootID,
+		Nodes:   []subagent.NodeSnapshot{{Node: subagent.Node{ID: rootID, Agent: "root", State: subagent.NodeIdle}}},
+	}
+	for i := range 6 {
+		id := fmt.Sprintf("child-%d", i)
+		// Legacy snapshot still reports idle, while canonical child_records reports stopped.
+		snapshot.Nodes[0].Children = append(snapshot.Nodes[0].Children, subagent.NodeSnapshot{
+			Node: subagent.Node{ID: subagent.NodeID(id), Parent: rootID, Agent: "worker", State: subagent.NodeIdle},
+		})
+		store.childRecords = append(store.childRecords, session.ChildRecord{
+			RootSessionID:   root.ID,
+			ParentSessionID: root.ID,
+			Revision:        2,
+			Node:            subagent.Node{ID: subagent.NodeID(id), Parent: rootID, Agent: "worker", State: subagent.NodeStopped},
+		})
+	}
+
+	rt, owner := coordinationRuntime(t, store, coordinationReply("unused"), coordinationReply("unused"))
+	rt.maxSessions = 2
+	rt.maxRestoredTreeNodes = 100
+	require.NoError(t, rt.subagentStore.SaveTree(t.Context(), root.ID, snapshot))
+
+	prepared, err := owner.Runtime().(SessionViewPreparer).PrepareSessionView(t.Context(), root.ID)
+	require.NoError(t, err)
+	prepared.Abort()
 }

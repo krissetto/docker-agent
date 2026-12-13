@@ -300,7 +300,7 @@ func (v *localSessionRuntimeView) readColdSessionView(ctx context.Context, id st
 			legacy = *stored
 		}
 	}
-	canonical, records, err := r.subagents.canonicalSnapshotWithLimit(ctx, root, legacy, hydrationLimit)
+	canonical, records, err := r.subagents.canonicalSnapshotWithLimit(ctx, root, legacy, r.treeHydrationLimit(), r.maxSessions)
 	if err != nil {
 		return nil, err
 	}
