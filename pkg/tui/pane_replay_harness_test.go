@@ -38,26 +38,6 @@ func (p *paneReplayPage) TranscriptView() string {
 	return p.splitRecordingPage.TranscriptView()
 }
 
-// Structural forwarding preserves optional candidate presentation seams while
-// compiling against the pristine baseline, which has no sidebar override API.
-func (p *paneReplayPage) SetSplitSidebarSettings(settings *chat.SidebarSettings) tea.Cmd {
-	if owner, ok := p.Page.(interface {
-		SetSplitSidebarSettings(settings *chat.SidebarSettings) tea.Cmd
-	}); ok {
-		return owner.SetSplitSidebarSettings(settings)
-	}
-	return nil
-}
-
-func (p *paneReplayPage) SplitSidebarSettings() (chat.SidebarSettings, bool) {
-	if owner, ok := p.Page.(interface {
-		SplitSidebarSettings() (chat.SidebarSettings, bool)
-	}); ok {
-		return owner.SplitSidebarSettings()
-	}
-	return chat.SidebarSettings{}, false
-}
-
 func (p *paneReplayPage) SidebarCacheStats() (uint64, uint64) {
 	if owner, ok := p.Page.(interface{ SidebarCacheStats() (uint64, uint64) }); ok {
 		return owner.SidebarCacheStats()

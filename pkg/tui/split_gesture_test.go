@@ -13,10 +13,15 @@ import (
 
 func paneTabPoint(t *testing.T, root *appModel, id string) (int, int) {
 	t.Helper()
-	root.tabBar.View()
-	y := root.contentHeight + 1
-	for x := tabFrameOrigin(); x < root.width; x++ {
-		if hit, ok := root.tabBar.TabBodyAt(x-tabFrameOrigin(), 0); ok && hit == id {
+	dock := root.paneDockFor(root.paneFocus())
+	tb := root.paneTabBar(root.paneFocus())
+	if tb == nil {
+		tb = root.tabBar
+	}
+	tb.View()
+	y := dock.rows.tabsTop
+	for x := dock.tabOrigin(); x < dock.tabOrigin()+dock.tabWidth(); x++ {
+		if hit, ok := tb.TabBodyAt(x-dock.tabOrigin(), 0); ok && hit == id {
 			return x, y
 		}
 	}
@@ -118,11 +123,23 @@ func TestSplitReleaseRehitTestsInvalidCenterSelfAndComposer(t *testing.T) {
 		require.False(t, root.panesEnabled())
 		require.Equal(t, "profile", root.paneFocus())
 	}
+	// When profile has hidden siblings in its group, self-edge drop splits with its sibling.
 	x, y := paneTabPoint(t, root, "profile")
 	root.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
 	root.Update(tea.MouseMotionMsg{X: bounds.X, Y: bounds.Y, Button: tea.MouseLeft})
 	root.Update(tea.MouseReleaseMsg{X: bounds.X, Y: bounds.Y, Button: tea.MouseLeft})
-	require.Equal(t, []string{"profile"}, root.panes.Sessions(), "workspace self-drop is invalid; never borrows an unrelated tab")
+	require.Equal(t, []string{"profile", "second"}, root.panes.Sessions())
+
+	// When a pane has only one tab in its group, self-edge drop is a no-op.
+	root.singlePane()
+	root.closeTab("second")
+	root.closeTab("third")
+	root.handleSwitchTab("profile")
+	x, y = paneTabPoint(t, root, "profile")
+	root.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+	root.Update(tea.MouseMotionMsg{X: bounds.X, Y: bounds.Y, Button: tea.MouseLeft})
+	root.Update(tea.MouseReleaseMsg{X: bounds.X, Y: bounds.Y, Button: tea.MouseLeft})
+	require.Equal(t, []string{"profile"}, root.panes.Sessions(), "only-tab self-drop is a no-op")
 }
 
 func TestSplitDividerTransactionalKeyboardMouseAndNoMarkdownPreview(t *testing.T) {

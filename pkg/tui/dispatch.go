@@ -43,9 +43,6 @@ func (m *appModel) updateChatCmd(msg tea.Msg) tea.Cmd {
 	if id := m.paneFocus(); id != "" {
 		m.chatPages[id] = m.chatPage
 	}
-	if m.panesEnabled() {
-		m.syncPaneSidebarSettings()
-	}
 	if m.panePresentationEnabled() {
 		if _, tick := msg.(animation.TickMsg); !tick {
 			cmd = tea.Batch(cmd, m.resizePanes())
@@ -62,7 +59,7 @@ func (m *appModel) updateEditorCmd(msg tea.Msg) tea.Cmd {
 		historyNavigation = key.Matches(keyMsg, core.UIKeys.Up, core.UIKeys.Down) && m.editor.HistoryNavigationActive() && !m.editor.IsHistorySearchActive()
 	}
 	updated, cmd := m.editor.Update(msg)
-	cmd = m.stampEditorSend(cmd)
+	cmd = m.scopeCompletionCommand(m.stampEditorSend(cmd))
 	m.editor = updated.(editor.Editor)
 	if before != m.editor.Value() {
 		m.editorHistoryValue = ""
@@ -84,6 +81,7 @@ func (m *appModel) updateEditorCmd(msg tea.Msg) tea.Cmd {
 // updateDialogCmd forwards a message to the dialog manager and returns its cmd.
 func (m *appModel) updateDialogCmd(msg tea.Msg) tea.Cmd {
 	if opened, opening := msg.(dialog.OpenDialogMsg); opening {
+		chat.CancelSidebarPointer(m.chatPage)
 		m.clearVisiblePointerHover()
 		for _, page := range m.chatPages {
 			if owner, ok := page.(interface{ CancelImagePreviewClick() }); ok {
@@ -130,7 +128,7 @@ func (m *appModel) updateDialogCmd(msg tea.Msg) tea.Cmd {
 func (m *appModel) updateCompletionsCmd(msg tea.Msg) tea.Cmd {
 	updated, cmd := m.completions.Update(msg)
 	m.completions = updated.(completion.Manager)
-	return cmd
+	return m.scopeCompletionCommand(cmd)
 }
 
 // forwardChat is a convenience for handlers whose entire response is to

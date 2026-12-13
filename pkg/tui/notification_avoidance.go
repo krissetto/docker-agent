@@ -20,7 +20,7 @@ func (m *appModel) syncNotificationAvoidance() {
 	cells := m.notificationOccupied[:0]
 	if occupancy, ok := m.editor.(editor.TextOccupancy); ok && active {
 		frame := m.editorFrame()
-		origin := image.Pt(frame.GetMarginLeft()+frame.GetBorderLeftSize()+frame.GetPaddingLeft(), m.editorTop()+frame.GetMarginTop()+frame.GetBorderTopSize()+frame.GetPaddingTop())
+		origin := image.Pt(m.composerColumn().X+frame.GetMarginLeft()+frame.GetBorderLeftSize()+frame.GetPaddingLeft(), m.editorTop()+frame.GetMarginTop()+frame.GetBorderTopSize()+frame.GetPaddingTop())
 		if appender, ok := m.editor.(editor.TextOccupancyAppender); ok {
 			cells = appender.AppendOccupiedTextCells(cells, origin)
 		} else {

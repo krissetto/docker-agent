@@ -510,6 +510,12 @@ Docker Agent automatically saves your sessions. Use `/sessions` to browse past c
 - **Resume** sessions with `docker agent run config.yaml --session <id>`
 - **Relative refs**: `--session -1` for the last session, `-2` for the one before
 
+### Split panes
+
+In the full TUI, use `/panes` to open another session beside or below the current one. Each pane shows its own group of tabs, the selected session’s sidebar, and its composer. Clicking a tab replaces the session in that pane only. Clicking another pane focuses it; keyboard tab navigation and new tabs belong to the focused group. Drafts stay with their sessions.
+
+Drag a tab onto another pane’s tab strip to move it into that group, or onto its composer to append it. To create a split rather than join a group, drop the tab on an edge of the transcript. Moving or closing the last tab in a pane removes the empty split without closing sessions in other panes.
+
 ### Session Title Editing
 
 Customize session titles to make them more meaningful and easier to find. By default, Docker Agent auto-generates titles based on your first message, but you can override or regenerate them at any time.

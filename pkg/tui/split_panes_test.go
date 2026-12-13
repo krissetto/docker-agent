@@ -18,7 +18,6 @@ import (
 	"github.com/docker/docker-agent/pkg/session"
 	"github.com/docker/docker-agent/pkg/tui/animation"
 	"github.com/docker/docker-agent/pkg/tui/components/editor"
-	"github.com/docker/docker-agent/pkg/tui/components/grip"
 	"github.com/docker/docker-agent/pkg/tui/core/layout"
 	"github.com/docker/docker-agent/pkg/tui/dialog"
 	"github.com/docker/docker-agent/pkg/tui/messages"
@@ -324,7 +323,7 @@ func TestPaneRowCompositionMatchesCellLayerComposition(t *testing.T) {
 	}
 }
 
-func TestTiledSidebarGeometryDoesNotFollowPerTabPreferences(t *testing.T) {
+func TestTiledSidebarGeometryFollowsEachTabPreference(t *testing.T) {
 	root := splitTestRoot(t)
 	root.hideSidebar = false
 	for _, id := range []string{"profile", "second", "third"} {
@@ -339,17 +338,15 @@ func TestTiledSidebarGeometryDoesNotFollowPerTabPreferences(t *testing.T) {
 	root.chatPages["second"].SetSidebarSettings(second)
 	root.resizeAll()
 	root.splitPane("second", "profile", splitRight)
-	bounds, shell := root.paneBounds, root.paneShell
+	bounds, shell := root.paneBounds, root.paneShells["profile"]
 	root.handleSwitchTab("profile")
 	require.Equal(t, bounds, root.paneBounds)
-	require.Equal(t, shell, root.paneShell)
+	require.Equal(t, shell, root.paneShells["profile"])
 	root.handleSwitchTab("second")
 	require.Equal(t, bounds, root.paneBounds)
 	require.Equal(t, first, root.chatPages["profile"].GetSidebarSettings())
 	require.Equal(t, second, root.chatPages["second"].GetSidebarSettings())
 	root.singlePane()
-	_, active := root.chatPage.(chat.SplitSidebarPresentation).SplitSidebarSettings()
-	require.False(t, active)
 	require.Equal(t, second, root.chatPage.GetSidebarSettings())
 }
 
@@ -400,22 +397,26 @@ func TestPaneHeaderOwnsActivityWithoutSharedSeparator(t *testing.T) {
 	root.paneOutcomes = map[string]runtime.TurnOutcome{"second": runtime.TurnCompleted}
 	require.Contains(t, ansi.Strip(root.paneTitle("second", 60)), "done")
 	require.NotEmpty(t, root.renderResizeHandle(root.width))
-	require.Equal(t, regionTabBar, root.hitTestRegion(root.contentHeight+1))
+	dock := root.paneDocks["profile"]
+	require.Greater(t, dock.height(), 0)
+	require.Equal(t, dock.rows.separatorTop+1, dock.rows.tabsTop)
 }
 
-func TestTiledSidebarExplicitOverrideAndNestedFocus(t *testing.T) {
+func TestTiledSidebarIndependentSettingsAndNestedFocus(t *testing.T) {
 	root := splitTestRoot(t)
 	root.splitPane("second", "profile", splitRight)
 	root.splitPane("third", "second", splitBottom)
 	before := root.panes.root
 	settings := chat.SidebarSettings{Collapsed: true, PreferredWidth: 31}
-	root.chatPage.(chat.SplitSidebarPresentation).SetSplitSidebarSettings(&settings)
-	root.syncPaneSidebarSettings()
+	root.chatPage.SetSidebarSettings(settings)
 	root.resizePanes()
 	for _, id := range root.panes.Sessions() {
-		got, active := root.chatPages[id].(chat.SplitSidebarPresentation).SplitSidebarSettings()
-		require.True(t, active)
-		require.Equal(t, settings, got)
+		got := root.chatPages[id].GetSidebarSettings()
+		if id == root.paneFocus() {
+			require.Equal(t, settings, got)
+		} else {
+			require.NotEqual(t, settings, got)
+		}
 	}
 	root.handleSwitchTab("profile")
 	require.Same(t, before, root.panes.root)
@@ -498,16 +499,27 @@ func TestPaneRowCompositionSidebarOverlayMatchesOldCells(t *testing.T) {
 			}
 		}
 		for _, id := range root.paneLayout().Sessions() {
-			r, visible := root.paneGeometry.Panes[id]
+			_, visible := root.paneGeometry.Panes[id]
 			if !visible {
 				continue
 			}
 			page := root.chatPages[id].(chat.SplitPresentation)
-			areas := root.paneAreas(r)
+			shell := root.paneShells[id]
+			areas := root.paneAreas(paneRect(shell.TranscriptArea))
 			if areas.title.H > 0 {
-				add(root.paneTitle(id, r.W), areas.title)
+				add(root.paneTitle(id, areas.title.W), areas.title)
 			}
 			add(root.paneTranscript(id, page.TranscriptView()), areas.transcript)
+			add(page.SidebarView(), paneRect(shell.Sidebar))
+			add(page.SidebarHandleView(), paneRect(shell.SidebarHandle))
+			if dock, ok := root.paneDocks[id]; ok && dock.height() > 0 {
+				add(root.paneDockView(id, dock), splitRect{
+					X: dock.column.X,
+					Y: dock.rows.bannerTop,
+					W: dock.column.W,
+					H: dock.height(),
+				})
+			}
 		}
 		for _, divider := range root.paneGeometry.Dividers {
 			glyph := strings.Repeat("─", divider.Rect.W)
@@ -516,9 +528,6 @@ func TestPaneRowCompositionSidebarOverlayMatchesOldCells(t *testing.T) {
 			}
 			add(styles.MutedStyle.Render(glyph), divider.Rect)
 		}
-		page := root.chatPage.(chat.SplitPresentation)
-		add(page.SidebarView(), paneRect(root.paneShell.Sidebar))
-		add(page.SidebarHandleView(), paneRect(root.paneShell.SidebarHandle))
 		old := lipgloss.NewCompositor(layers...).Render()
 		got := root.composePanes()
 		require.Equal(t, ansi.Strip(old), ansi.Strip(got), "nested panes and %s sidebar overlay positions", position)
@@ -658,16 +667,21 @@ func TestSharedSidebarAndPaneHeaderGeometryAcrossWidthsFocusAndTheme(t *testing.
 			if position != messages.SidebarRight {
 				require.LessOrEqual(t, root.paneShell.Sidebar.Height, 2)
 			}
-			if root.contentHeight > paneMinHeight {
-				// The divider grip is blank at rest and reveals on hover.
-				root.composerGrip = grip.NewReveal(nil)
-				divider := func() string {
-					return strings.Split(ansi.Strip(root.View().Content), "\n")[root.contentHeight]
+			for id, leaf := range root.paneGeometry.Panes {
+				shell, ok := root.paneShells[id]
+				require.True(t, ok, "visible leaf %s has per-pane shell", id)
+				if shell.TranscriptArea.Width > 0 && shell.TranscriptArea.Height > 0 {
+					require.GreaterOrEqual(t, shell.TranscriptArea.X, leaf.X)
+					require.GreaterOrEqual(t, shell.TranscriptArea.Y, leaf.Y)
+					require.LessOrEqual(t, shell.TranscriptArea.X+shell.TranscriptArea.Width, leaf.X+leaf.W)
+					require.LessOrEqual(t, shell.TranscriptArea.Y+shell.TranscriptArea.Height, leaf.Y+leaf.H)
 				}
-				require.NotContains(t, divider(), "─", "divider grip is blank at rest")
-				root.Update(tea.MouseMotionMsg{X: styles.AppPadding, Y: root.contentHeight})
-				require.Contains(t, divider(), "─", "divider grip reveals on hover")
-				root.Update(tea.MouseMotionMsg{X: -1, Y: -1})
+				dock, ok := root.paneDocks[id]
+				require.True(t, ok, "visible leaf %s has per-pane dock", id)
+				if dock.height() > 0 {
+					require.GreaterOrEqual(t, dock.rows.bannerTop, leaf.Y)
+					require.LessOrEqual(t, dock.rows.contextBottom, leaf.Y+leaf.H)
+				}
 			}
 		}
 	}
@@ -737,7 +751,7 @@ func TestPureBaseThemesRenderCanonicalPaneShellAndDialog(t *testing.T) {
 			theme, err := styles.LoadTheme(ref)
 			require.NoError(t, err)
 			styles.ApplyTheme(theme)
-			root, _, _ := wallClockRoot(t, 160, 44)
+			root, _, _ := wallClockRoot(t, 280, 44)
 			for _, id := range []string{"second", "third"} {
 				sess := session.New(session.WithID(id))
 				application := app.New(t.Context(), nil, sess, runtime.SessionBinding{}, app.WithRuntimeServices(stubRuntime{}))
@@ -757,7 +771,7 @@ func TestPureBaseThemesRenderCanonicalPaneShellAndDialog(t *testing.T) {
 				root.chatPages[id].Init()
 			}
 			root.chatPage, root.editor, root.sessionState = root.chatPages["profile"], root.editors["profile"], root.sessionStates["profile"]
-			root.handleWindowResize(160, 44)
+			root.handleWindowResize(280, 44)
 			root.splitPane("second", "profile", splitRight)
 			_, teamCmd := root.Update(runtime.TeamInfo([]runtime.AgentDetails{{Name: "reviewer", Provider: "provider", Model: "fixture alias", ModelID: "canonical-model", ModelName: "Friendly Model", ThinkingMode: "effort", ThinkingLevel: "high", CanCycleThinking: true}}, "reviewer"))
 			_, agentCmd := root.Update(runtime.AgentInfo("reviewer", "provider/canonical-model", "Reviewer", ""))
@@ -825,7 +839,7 @@ func TestPureBaseThemesRenderCanonicalPaneShellAndDialog(t *testing.T) {
 			require.Equal(t, modelRow+1, providerRow)
 			require.NotContains(t, sidebarRows[len(sidebarRows)-1], "reviewer", "identity is not pinned to the footer")
 			for line := range strings.SplitSeq(frame, "\n") {
-				require.Equal(t, 160, ansi.StringWidth(line))
+				require.Equal(t, 280, ansi.StringWidth(line))
 			}
 			root.dimInactivePanes = false
 			undimmed := root.composePanes()

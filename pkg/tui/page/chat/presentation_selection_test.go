@@ -47,48 +47,23 @@ func TestCompactSidebarShellUsesAtMostTwoRows(t *testing.T) {
 	}
 }
 
-func TestSplitSidebarOverridePreservesPreferencesAcrossFocusAndGestures(t *testing.T) {
+func TestSplitSidebarGestureChangesOnlyOwningSession(t *testing.T) {
 	first := newLayoutTestPage(t, msgtypes.SidebarRight)
 	second := newLayoutTestPage(t, msgtypes.SidebarRight)
 	first.SetSidebarSettings(SidebarSettings{PreferredWidth: 35})
 	second.SetSidebarSettings(SidebarSettings{Collapsed: true, PreferredWidth: 55})
-	first.SetSize(160, 40)
-	second.SetSize(160, 40)
-	firstSaved, secondSaved := first.GetSidebarSettings(), second.GetSidebarSettings()
-	shared := firstSaved
-	first.SetSplitSidebarSettings(&shared)
-	second.SetSplitSidebarSettings(&shared)
-	shared.PreferredWidth = 70
-	width, ok := first.SplitSidebarSettings()
-	require.True(t, ok)
-	require.Equal(t, firstSaved, width, "caller mutation cannot move geometry")
-	require.Equal(t, first.MeasureSplitShell(160, 40), second.MeasureSplitShell(160, 40))
-
-	second.togglePresentationSidebar()
-	toggled, ok := second.SplitSidebarSettings()
-	require.True(t, ok)
-	require.True(t, toggled.Collapsed)
-	require.Equal(t, secondSaved, second.GetSidebarSettings())
-	first.SetSplitSidebarSettings(&toggled)
-	require.Equal(t, first.MeasureSplitShell(160, 40), second.MeasureSplitShell(160, 40))
-
-	second.sidebarDragStartX = 100
-	second.sidebarDragStartWidth = 35
+	for _, page := range []*chatPage{first, second} {
+		page.SetSize(160, 40)
+		shell := page.MeasureSplitShell(160, 40)
+		page.SetSplitPresentation(&SplitPresentationGeometry{Transcript: shell.TranscriptArea, Shell: shell, ShowSidebar: true})
+	}
+	firstShell := first.MeasureSplitShell(160, 40)
+	require.NotEqual(t, firstShell, second.MeasureSplitShell(160, 40))
+	second.sidebarDragStartX, second.sidebarDragStartWidth = 100, 35
 	second.handleSidebarResize(90)
-	resized, ok := second.SplitSidebarSettings()
-	require.True(t, ok)
-	require.False(t, resized.Collapsed)
-	require.Equal(t, 45, resized.PreferredWidth)
-	first.SetSplitSidebarSettings(&resized)
-	require.Equal(t, first.MeasureSplitShell(160, 40), second.MeasureSplitShell(160, 40))
-	require.Equal(t, firstSaved, first.GetSidebarSettings())
-	require.Equal(t, secondSaved, second.GetSidebarSettings())
-
-	first.SetSplitSidebarSettings(nil)
-	second.SetSplitSidebarSettings(nil)
-	_, ok = second.SplitSidebarSettings()
-	require.False(t, ok)
-	require.Equal(t, firstSaved, first.GetSidebarSettings())
-	require.Equal(t, secondSaved, second.GetSidebarSettings())
-	require.NotEqual(t, first.MeasureSplitShell(160, 40), second.MeasureSplitShell(160, 40), "leaving split restores each session's own geometry")
+	require.Equal(t, SidebarSettings{PreferredWidth: 45}, second.GetSidebarSettings())
+	second.SetSplitPresentation(nil)
+	require.Equal(t, SidebarSettings{PreferredWidth: 45}, second.GetSidebarSettings())
+	require.Equal(t, firstShell, first.MeasureSplitShell(160, 40))
+	require.Equal(t, SidebarSettings{PreferredWidth: 35}, first.GetSidebarSettings())
 }

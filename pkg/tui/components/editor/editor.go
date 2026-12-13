@@ -758,17 +758,7 @@ func (e *editor) Update(msg tea.Msg) (layout.Model, tea.Cmd) {
 		e.clearSuggestion()
 		return e, nil
 	case completion.ClosedMsg:
-		e.completionWord = ""
-		e.currentCompletion = nil
-		e.argumentPrefix = ""
-		e.refreshSuggestion()
-		// Reset file loading state
-		e.fileLoadStarted = false
-		e.fileFullLoadStarted = false
-		if e.fileLoadCancel != nil {
-			e.fileLoadCancel()
-			e.fileLoadCancel = nil
-		}
+		e.CancelCompletions()
 		return e, e.textarea.Focus()
 
 	case fileLoadResultMsg:
@@ -1431,6 +1421,21 @@ func (e *editor) CursorInput() cursor.Input {
 	}
 	return nil
 }
+
+// CancelCompletions releases file scans and clears suggestions without stealing focus.
+func (e *editor) CancelCompletions() {
+	e.completionWord, e.argumentPrefix = "", ""
+	e.currentCompletion = nil
+	e.fileLoadStarted, e.fileFullLoadStarted = false, false
+	e.fileLoadID++
+	if e.fileLoadCancel != nil {
+		e.fileLoadCancel()
+		e.fileLoadCancel = nil
+	}
+	e.refreshSuggestion()
+}
+
+func (fileLoadResultMsg) ComposerCompletionResult() {}
 
 // Focus gives focus to the component.
 func (e *editor) Focus() tea.Cmd {

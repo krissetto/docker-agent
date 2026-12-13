@@ -151,27 +151,32 @@ func (m *Model) Update(msg tea.Msg) {
 // rightmost filled cell (the tip) is the brightest. Track cells use the
 // terminal background, creating a seamless transition from the input area to
 // the terminal below.
-func (m *Model) View() string {
-	if m.width <= 0 {
+func (m *Model) View() string { return render(m.width, m.contextPercent) }
+
+// Snapshot renders an unfocused session's usage without acquiring an animation lease.
+func Snapshot(width int, used, limit int64) string { return render(width, usagePercent(used, limit)) }
+
+func render(width int, percent float64) string {
+	if width <= 0 {
 		return ""
 	}
 
-	pct := int(math.Round(m.contextPercent * 100))
+	pct := int(math.Round(percent * 100))
 	label := fmt.Sprintf(" Context %d%%", pct)
 	labelWidth := lipgloss.Width(label)
-	if labelWidth > m.width {
+	if labelWidth > width {
 		label = ""
 		labelWidth = 0
 	}
 
-	barWidth := m.width - labelWidth
+	barWidth := width - labelWidth
 
 	fillWidth := 0
-	if m.contextPercent > 0 && barWidth > 0 {
+	if percent > 0 && barWidth > 0 {
 		// Any non-zero usage occupies the leading cell. Rounding very small
 		// percentages to zero makes the bar look empty and loses the only cell
 		// that distinguishes positive usage from the track.
-		fillWidth = max(1, int(math.Round(float64(barWidth)*m.contextPercent)))
+		fillWidth = max(1, int(math.Round(float64(barWidth)*percent)))
 		fillWidth = min(fillWidth, barWidth)
 	}
 
@@ -180,7 +185,7 @@ func (m *Model) View() string {
 	solidWidth := fillWidth - gradWidth
 	trackWidth := barWidth - fillWidth
 
-	fillFg := fillColor(m.contextPercent)
+	fillFg := fillColor(percent)
 	trackFg := styles.Background
 	baseFg := blendColor(trackFg, fillFg, 1.0/float64(gradientLen+1))
 	bg := lipgloss.NewStyle().Background(styles.EditorBg)

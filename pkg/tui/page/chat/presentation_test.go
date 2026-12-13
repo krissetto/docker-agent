@@ -365,3 +365,44 @@ func TestSinglePageTopInsetAndExtendedSidebarHandleGeometry(t *testing.T) {
 	gripY := p.mainContentInset + top + length/2
 	require.True(t, p.sidebarGripHandleAt(handleX, gripY), "the revealed sidebar grip follows the extended hit bounds")
 }
+
+func TestSplitPresentationLocalSidebarGripAndResizeWidth(t *testing.T) {
+	p := newLayoutTestPage(t, msgtypes.SidebarRight)
+	p.SetSize(80, 40)
+	// Simulate a split shell (120 cols) that is vertical while p.width is 80.
+	paneShell := p.MeasureSplitShell(120, 30)
+	require.Greater(t, paneShell.SidebarHandle.Height, 1)
+	g := SplitPresentationGeometry{
+		Transcript:  paneShell.TranscriptArea,
+		Shell:       paneShell,
+		ShowSidebar: true,
+	}
+	p.SetSplitPresentation(&g)
+	vertical, onLeft := p.splitSidebarOrientation()
+	require.True(t, vertical)
+	require.False(t, onLeft)
+	top, length := grip.Rows(paneShell.SidebarHandle.Height)
+	gripY := paneShell.SidebarHandle.Y + top + length/2
+	require.True(t, p.sidebarGripHandleAt(paneShell.SidebarHandle.X, gripY))
+
+	// Dragging the handle uses the shell inner width.
+	p.isDraggingSidebar = true
+	p.sidebarDragStartX = paneShell.SidebarHandle.X
+	p.sidebarDragStartWidth = paneShell.Sidebar.Width + paneShell.SidebarHandle.Width
+	p.handleSidebarResize(paneShell.SidebarHandle.X - 4)
+	p.isDraggingSidebar = false
+	require.Greater(t, p.GetSidebarSettings().PreferredWidth, 0)
+
+	// Simulate a narrower split shell (60 cols) that is collapsed while p.width is 160.
+	p.SetSize(160, 40)
+	collapsedShell := p.MeasureSplitShell(60, 30)
+	require.LessOrEqual(t, collapsedShell.SidebarHandle.Height, 1)
+	p.SetSplitPresentation(&SplitPresentationGeometry{
+		Transcript:  collapsedShell.TranscriptArea,
+		Shell:       collapsedShell,
+		ShowSidebar: true,
+	})
+	vertical, _ = p.splitSidebarOrientation()
+	require.False(t, vertical)
+	require.False(t, p.sidebarGripHandleAt(collapsedShell.SidebarHandle.X, collapsedShell.SidebarHandle.Y))
+}

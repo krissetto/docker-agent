@@ -22,7 +22,7 @@ func (r PresentationRect) contains(x, y int) bool {
 	return x >= r.X && y >= r.Y && x < r.X+r.Width && y < r.Y+r.Height
 }
 
-// SplitShellGeometry describes the shared shell in content-local coordinates
+// SplitShellGeometry describes one page's shell in content-local coordinates
 // when measured, and screen coordinates when supplied to SetSplitPresentation.
 // Sidebar excludes SidebarHandle; TranscriptArea excludes application padding.
 type SplitShellGeometry struct {
@@ -32,7 +32,7 @@ type SplitShellGeometry struct {
 }
 
 // SplitPresentationGeometry projects this page's existing transcript into one
-// screen rectangle. Only the focused page presents the shared sidebar.
+// screen rectangle and locates that page's sidebar.
 type SplitPresentationGeometry struct {
 	Transcript  PresentationRect
 	Shell       SplitShellGeometry
@@ -166,12 +166,13 @@ func (p *chatPage) applySplitPresentation() tea.Cmd {
 	}
 	p.layoutOverlay()
 	if p.sidebarInteractive() {
+		vertical, onLeft := p.splitSidebarOrientation()
 		mode := sidebar.ModeCollapsed
-		if sl.mode == sidebarVertical {
+		if vertical {
 			mode = sidebar.ModeVertical
 		}
 		p.sidebar.SetMode(mode)
-		p.sidebar.SetMirroredPadding(sl.mode == sidebarVertical && sl.sidebarOnLeft)
+		p.sidebar.SetMirroredPadding(vertical && onLeft)
 		r := g.Shell.Sidebar
 		cmds = append(cmds, p.sidebar.SetPosition(r.X, r.Y), p.sidebar.SetSize(max(0, r.Width), max(0, r.Height)), p.reconcileSidebarLayout())
 	}
@@ -255,6 +256,18 @@ func (p *chatPage) sidebarInteractive() bool {
 	return !p.presentationHidden && !p.sidebarHidden() && (p.splitPresentation == nil || p.splitPresentation.ShowSidebar)
 }
 
+// SidebarPointerCaptured keeps a resize/scrollbar drag with the page that received the press.
+func SidebarPointerCaptured(page Page) bool {
+	p, ok := page.(*chatPage)
+	return ok && p.sidebarInteractive() && (p.isDraggingSidebar || p.sidebar.IsScrollbarDragging())
+}
+
+func CancelSidebarPointer(page Page) {
+	if SidebarPointerCaptured(page) {
+		page.(*chatPage).releaseSidebarInput()
+	}
+}
+
 func (p *chatPage) releaseSidebarInput() {
 	p.lastSidebarClick = sidebarClick{}
 	p.isDraggingSidebar = false
@@ -318,7 +331,6 @@ func (p *chatPage) routeSplitMouseEvent(msg tea.Msg) tea.Cmd {
 		hoverCmd = p.sidebar.ClearSubagentHover()
 	}
 	if !p.PointerTargetsMessages(x, y) {
-		p.messages.ClearPointerHover()
 		return tea.Batch(hoverCmd, p.messages.ClearPointerHover())
 	}
 	model, cmd := p.messages.Update(msg)
@@ -352,61 +364,6 @@ func (p *chatPage) SidebarCacheStats() (invalidations, renders uint64) {
 		return owner.CacheStats()
 	}
 	return 0, 0
-}
-
-// SplitSidebarPresentation keeps shell geometry independent of each session's
-// saved sidebar preferences. The root owns the lifetime of the copied override.
-type SplitSidebarPresentation interface {
-	SetSplitSidebarSettings(settings *SidebarSettings) tea.Cmd
-	SplitSidebarSettings() (SidebarSettings, bool)
-}
-
-func (p *chatPage) SetSplitSidebarSettings(settings *SidebarSettings) tea.Cmd {
-	if settings == nil {
-		if p.splitSidebarSettings == nil {
-			return nil
-		}
-		p.splitSidebarSettings = nil
-	} else {
-		if p.splitSidebarSettings != nil && *p.splitSidebarSettings == *settings {
-			return nil
-		}
-		copied := *settings
-		p.splitSidebarSettings = &copied
-	}
-	p.shellVisualGeneration++
-	return p.SetSize(p.width, p.height)
-}
-
-func (p *chatPage) SplitSidebarSettings() (SidebarSettings, bool) {
-	if p.splitSidebarSettings == nil {
-		return SidebarSettings{}, false
-	}
-	return *p.splitSidebarSettings, true
-}
-
-func (p *chatPage) presentationSidebarSettings() SidebarSettings {
-	if settings, ok := p.SplitSidebarSettings(); ok {
-		return settings
-	}
-	return p.GetSidebarSettings()
-}
-
-func (p *chatPage) setPresentationSidebarSettings(settings SidebarSettings) {
-	if p.splitSidebarSettings != nil {
-		*p.splitSidebarSettings = settings
-		return
-	}
-	p.SetSidebarSettings(settings)
-}
-
-func (p *chatPage) togglePresentationSidebar() {
-	settings := p.presentationSidebarSettings()
-	settings.Collapsed = !settings.Collapsed
-	if !settings.Collapsed && settings.PreferredWidth < sidebar.MinWidth {
-		settings.PreferredWidth = sidebar.DefaultWidth
-	}
-	p.setPresentationSidebarSettings(settings)
 }
 
 // CaptureSidebarPresentation copies only the currently painted, bounded sidebar.

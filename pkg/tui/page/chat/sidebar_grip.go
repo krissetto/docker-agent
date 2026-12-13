@@ -53,13 +53,21 @@ func (p *chatPage) sidebarGripAt(x, y int) bool {
 // sidebarGripHandleAt reports whether the pointer rests on the compact grip's
 // visible line segment, rather than elsewhere in the edge column.
 func (p *chatPage) sidebarGripHandleAt(x, y int) bool {
-	sl := p.computeSidebarLayout()
-	if !p.sidebarGripAt(x, y) || sl.mode != sidebarVertical {
+	if !p.sidebarGripAt(x, y) {
 		return false
 	}
-	height, originY := max(sl.chatHeight, p.sidebarPresentationExtent), p.mainContentInset
+	height, originY := 0, p.mainContentInset
 	if g := p.splitPresentation; g != nil {
+		if g.Shell.SidebarHandle.Height <= 1 {
+			return false
+		}
 		height, originY = g.Shell.SidebarHandle.Height, g.Shell.SidebarHandle.Y
+	} else {
+		sl := p.computeSidebarLayout()
+		if sl.mode != sidebarVertical {
+			return false
+		}
+		height = max(sl.chatHeight, p.sidebarPresentationExtent)
 	}
 	top, length := grip.Rows(height)
 	return y >= originY+top && y < originY+top+length
@@ -104,8 +112,19 @@ func (p *chatPage) resetSidebarGrip() {
 
 // syncSidebarGrip follows layout changes: a dock swap moves the dimmed
 // scrollbar to the new neighbour and leaving the vertical layout hides the grip.
+func (p *chatPage) splitSidebarOrientation() (vertical, onLeft bool) {
+	if g := p.splitPresentation; g != nil {
+		vertical = g.Shell.SidebarHandle.Height > 1
+		onLeft = g.Shell.Sidebar.X < g.Transcript.X
+		return vertical, onLeft
+	}
+	sl := p.computeSidebarLayout()
+	return sl.mode == sidebarVertical, sl.sidebarOnLeft
+}
+
 func (p *chatPage) syncSidebarGrip() {
-	if p.computeSidebarLayout().mode != sidebarVertical {
+	vertical, _ := p.splitSidebarOrientation()
+	if !vertical {
 		p.resetSidebarGrip()
 		return
 	}
@@ -118,11 +137,11 @@ func (p *chatPage) sidebarGripDimTarget() gripDim {
 	if p.sidebarGrip.reveal.Visibility() <= 0 || !p.sidebarInteractive() {
 		return gripDimNone
 	}
-	sl := p.computeSidebarLayout()
+	vertical, onLeft := p.splitSidebarOrientation()
 	switch {
-	case sl.mode != sidebarVertical:
+	case !vertical:
 		return gripDimNone
-	case sl.sidebarOnLeft:
+	case onLeft:
 		return gripDimSidebar
 	default:
 		return gripDimMessages

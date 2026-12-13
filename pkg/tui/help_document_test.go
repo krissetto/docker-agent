@@ -113,8 +113,16 @@ func TestHelpCompletionRoutesTabExclusivelyAndCursorToEditor(t *testing.T) {
 	require.Equal(t, "abcXdY", root.editor.Value(), "Right reaches composer once")
 	before := root.editor.Value()
 	_, cmd := root.Update(tea.KeyPressMsg{Code: tea.KeyTab})
-	selected, ok := firstOfType[completion.SelectedMsg](collectMsgs(cmd))
-	require.True(t, ok)
+	var selected completion.SelectedMsg
+	var found bool
+	for _, msg := range collectMsgs(cmd) {
+		if scoped, ok := msg.(focusedCompletionMsg); ok && scoped.owner == root.paneFocus() {
+			if item, ok := scoped.inner.(completion.SelectedMsg); ok {
+				selected, found = item, true
+			}
+		}
+	}
+	require.True(t, found)
 	require.False(t, selected.AutoSubmit)
 	require.Equal(t, before, root.editor.Value(), "Tab is popup-only before selection delivery")
 	root.updateCompletionsCmd(completion.OpenMsg{Items: []completion.Item{{Label: "candidate", Value: "candidate"}}})

@@ -33,6 +33,13 @@ func (m *appModel) captureMessagesScrollbar() {
 	m.capturePaneMessagesScrollbar(m.paneFocus(), m.chatPage)
 }
 
+func (m *appModel) paneShellFor(id string) chat.SplitShellGeometry {
+	if shell, ok := m.paneShells[id]; ok {
+		return shell
+	}
+	return m.paneShell
+}
+
 func (m *appModel) capturePaneMessagesScrollbar(id string, page chat.Page) {
 	owner, ok := page.(messagesScrollbarOwner)
 	if !ok || !owner.IsMessagesScrollbarDragging() {
@@ -41,7 +48,7 @@ func (m *appModel) capturePaneMessagesScrollbar(id string, page chat.Page) {
 	m.messagesScrollbar = &messagesScrollbarCapture{
 		page: page, sessionID: id, owner: owner,
 		width: m.width, height: m.height, content: m.contentHeight,
-		lean: m.leanMode, pane: m.paneGeometry.Panes[id], shell: m.paneShell,
+		lean: m.leanMode, pane: m.paneGeometry.Panes[id], shell: m.paneShellFor(id),
 	}
 }
 
@@ -65,7 +72,7 @@ func (m *appModel) validateMessagesScrollbar() {
 	if m.paneHidden || m.blurred || m.dialogMgr.Open() || m.err != nil ||
 		m.chatPages[capture.sessionID] != capture.page || !m.paneVisible(capture.sessionID) ||
 		m.width != capture.width || m.height != capture.height || m.contentHeight != capture.content ||
-		m.leanMode != capture.lean || m.paneGeometry.Panes[capture.sessionID] != capture.pane || m.paneShell != capture.shell ||
+		m.leanMode != capture.lean || m.paneGeometry.Panes[capture.sessionID] != capture.pane || m.paneShellFor(capture.sessionID) != capture.shell ||
 		!capture.owner.IsMessagesScrollbarDragging() {
 		m.cancelMessagesScrollbar()
 	}

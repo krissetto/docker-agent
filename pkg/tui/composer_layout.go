@@ -17,7 +17,18 @@ type composerLayout struct {
 	editorBottom, contextBottom                 int
 }
 
+func (m *appModel) focusedPaneDock() (composerDock, bool) {
+	if len(m.paneDocks) == 0 || !m.panesEnabled() {
+		return composerDock{}, false
+	}
+	dock, ok := m.paneDocks[m.paneFocus()]
+	return dock, ok
+}
+
 func (m *appModel) composerLayout() composerLayout {
+	if dock, ok := m.focusedPaneDock(); ok {
+		return dock.rows
+	}
 	g := composerLayout{bannerTop: m.contentHeight}
 	g.separatorTop = g.bannerTop + m.editor.BannerHeight()
 	g.tabsTop = g.separatorTop + m.separatorHeight
@@ -63,6 +74,9 @@ func (m *appModel) dockContentHeight() int {
 // opt-in setting is active for a visible vertical sidebar. Other layouts keep
 // the historical full-width composer.
 func (m *appModel) composerColumn() splitRect {
+	if dock, ok := m.focusedPaneDock(); ok {
+		return dock.column
+	}
 	if m.leanMode || !m.layoutSettings.AlignInputWithMessages {
 		return splitRect{W: m.width}
 	}
@@ -89,6 +103,9 @@ type composerDock struct {
 }
 
 func (m *appModel) composerDock() composerDock {
+	if dock, ok := m.focusedPaneDock(); ok {
+		return dock
+	}
 	return composerDock{column: m.composerColumn(), rows: m.composerLayout()}
 }
 

@@ -199,7 +199,7 @@ func (m *appModel) finishHostedLoad(result hostedLoadResult) tea.Cmd {
 	}
 	m.chatPages[id].SetSidebarSettings(request.sidebar)
 	delete(m.pendingRestores, id)
-	sidebarCmd := m.applySidebarCollapsed(id)
+	m.restoreTabSidebar(id)
 	var persistenceWarning tea.Cmd
 	if m.tuiStore != nil {
 		var persistErr error
@@ -220,9 +220,9 @@ func (m *appModel) finishHostedLoad(result hostedLoadResult) tea.Cmd {
 	_, focusCmd := m.handleSwitchTab(id)
 	if request.send != nil {
 		generation, _ := m.supervisor.RouteGeneration(id)
-		return tea.Sequence(tea.Batch(initCmd, focusCmd, sidebarCmd, persistenceWarning), stampSendCommand(id, generation, func() tea.Msg { return *request.send }))
+		return tea.Sequence(tea.Batch(initCmd, focusCmd, persistenceWarning), stampSendCommand(id, generation, func() tea.Msg { return *request.send }))
 	}
-	return tea.Batch(initCmd, focusCmd, sidebarCmd, persistenceWarning)
+	return tea.Batch(initCmd, focusCmd, persistenceWarning)
 }
 
 // Classification is read-only and precedes ordinary owner admission, so a child

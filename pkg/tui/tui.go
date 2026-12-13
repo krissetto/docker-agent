@@ -139,10 +139,13 @@ type appModel struct {
 	exitFunc        func(int)
 	shutdownTimeout time.Duration
 
-	supervisor *supervisor.Supervisor
-	tabBar     *tabbar.TabBar
-	tabInfos   []messages.TabInfo
-	tuiStore   *tuistate.Store
+	supervisor              *supervisor.Supervisor
+	tabBar                  *tabbar.TabBar
+	rootTabBar              *tabbar.TabBar
+	paneGroupTabBars        map[*paneGroup]*tabbar.TabBar
+	paneManualEditorHeights map[string]int
+	tabInfos                []messages.TabInfo
+	tuiStore                *tuistate.Store
 
 	// plansSvc is the host-facing plan service behind /plans. Built lazily
 	// by plansService() so plan.SharedStorage() only resolves its directory
@@ -219,6 +222,7 @@ type appModel struct {
 	notificationOccupied []image.Rectangle
 	dialogMgr            dialog.Manager
 	completions          completion.Manager
+	completionEpoch      uint64
 	messageBar           *messagebar.Model
 
 	// Speech-to-text
@@ -240,7 +244,7 @@ type appModel struct {
 	viewTabGeneration        uint64
 	viewChatGeneration       uint64
 	viewSidebarGeneration    uint64
-	viewPaneGenerations      map[string]uint64
+	viewPaneGenerations      map[string]paneGenerations
 	panes                    splitLayout
 	paneWorkspaces           paneWorkspaces
 	paneGeometry             splitGeometry
@@ -365,10 +369,8 @@ type appModel struct {
 	restoringTabs bool
 	fallbackTab   string
 
-	// pendingSidebarCollapsed maps runtime tab IDs to their persisted sidebar
-	// collapsed state. Consumed when a chat page is first created for a
-	// restored tab (in handleSwitchTab) and then removed from the map.
-	pendingSidebarCollapsed map[string]bool
+	// Restored sidebar preferences are consumed when their page is first materialized.
+	pendingSidebars map[string]chat.SidebarSettings
 
 	// stashedDialogs holds background dialog instances that were on screen
 	// when the user navigated away from a tab. The dialog instance preserves
@@ -460,7 +462,9 @@ type appModel struct {
 	paneTitleCache            map[string]paneTitleEntry
 	tabFrameCache             shellFrameCache
 	contextFrameCache         shellFrameCache
-	paneSidebarSettings       *chat.SidebarSettings
+	paneDocks                 map[string]composerDock
+	paneShells                map[string]chat.SplitShellGeometry
+	paneTabFrameCaches        map[string]*shellFrameCache
 	interactionHintGeneration uint64
 	interactionHintVisible    bool
 	previousSessions          []string
@@ -750,6 +754,7 @@ func New(ctx context.Context, spawner SessionSpawner, initialApp *app.App, initi
 			return commands.BuildCommandCategories(ctx, model.(*appModel).application)
 		},
 		tabBar:                        tb,
+		rootTabBar:                    tb,
 		tuiStore:                      ts,
 		chatPages:                     map[string]chat.Page{},
 		editors:                       map[string]editor.Editor{},
@@ -762,7 +767,7 @@ func New(ctx context.Context, spawner SessionSpawner, initialApp *app.App, initi
 		sessionState:                  initialSessionState,
 		history:                       historyStore,
 		pendingRestores:               make(map[string]string),
-		pendingSidebarCollapsed:       make(map[string]bool),
+		pendingSidebars:               make(map[string]chat.SidebarSettings),
 		stashedDialogs:                make(map[string]stashedDialog),
 		notification:                  notification.New(),
 		dialogMgr:                     dialog.New(ar),
@@ -835,6 +840,9 @@ func New(ctx context.Context, spawner SessionSpawner, initialApp *app.App, initi
 
 	// Restore persisted tabs or persist the initial one.
 	m.restoreTabs(ctx, ts, sv, spawner, initialApp, sessID, initialWorkingDir)
+	if m.pendingRestores[sessID] == "" {
+		m.restoreTabSidebar(sessID)
+	}
 	if ts != nil && userconfig.Get().GetRestoreTabs() {
 		m.restorePaneWorkspaceState(tuiCtx(), ts)
 	}
@@ -1268,10 +1276,11 @@ func (m *appModel) updateWithLifecycle(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmd = tea.Batch(cmd, m.syncTabAgents())
 		}
 	}
-	editorCleared := !tick && hadEditorValue && m.editor.Value() == ""
+	editorCleared := !tick && previousEditor == m.editor && hadEditorValue && m.editor.Value() == ""
 	if editorCleared {
 		m.editorShrinkDelayed = true
 		m.manualEditorHeight = 0
+		delete(m.paneManualEditorHeights, m.paneFocus())
 	}
 	if !tick && (editorCleared || bannerHeight != m.editor.BannerHeight() || contentLines != m.editor.ContentLineCount() || contextUsageReady != m.activeContextUsageReady()) {
 		cmd = tea.Batch(cmd, m.resizeAll())
@@ -1401,6 +1410,12 @@ func (m *appModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	// --- Routing & Animation ---
 
+	case focusedCompletionMsg:
+		if msg.owner != m.paneFocus() || msg.epoch != m.completionEpoch {
+			return m, nil
+		}
+		return m.updateWithLifecycle(msg.inner)
+
 	case messages.RoutedMsg:
 		return m.handleRoutedMsg(msg)
 
@@ -1450,7 +1465,11 @@ func (m *appModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.contextBar.Update(msg)
 		}
 		cmds = append(cmds, m.tabBar.Tick())
-		tabDirty, dialogDirty := m.tabBar.TakeVisualDirty(), m.dialogMgr.TakeVisualDirty()
+		paneTabCmd, paneTabDirty := m.tickPaneTabBars()
+		if paneTabCmd != nil {
+			cmds = append(cmds, paneTabCmd)
+		}
+		tabDirty, dialogDirty := m.tabBar.TakeVisualDirty() || paneTabDirty, m.dialogMgr.TakeVisualDirty()
 		if tabDirty || dialogDirty {
 			msg.MarkDirty()
 		}
@@ -1602,21 +1621,11 @@ func (m *appModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		tabCmd := m.handleReorderTab(msg)
 		return m, tabCmd
 
-	case messages.ToggleSidebarMsg:
-		if m.panesEnabled() {
-			m.syncPaneSidebarSettings()
-			cmd := m.resizePanes()
-			return m, cmd
-		}
+	case messages.SidebarSettingsChangedMsg:
 		if m.hideSidebar {
 			return m, nil
 		}
-		if m.tuiStore != nil {
-			persistedID := m.persistedSessionID(m.supervisor.ActiveID())
-			if err := m.tuiStore.ToggleSidebarCollapsed(m.ctx(), persistedID); err != nil {
-				slog.Warn("Failed to persist sidebar collapsed state", "error", err)
-			}
-		}
+		m.persistPaneSidebar(m.paneFocus())
 		return m, nil
 
 	// --- Focus requests from content view ---
@@ -1677,6 +1686,7 @@ func (m *appModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmd, tea.Raw(ansi.WindowOp(ansi.RequestCellSizeWinOp)))
 
 	case tea.BlurMsg:
+		chat.CancelSidebarPointer(m.chatPage)
 		m.reviewHoldC = false
 		m.cancelPaneGesture()
 		m.focused = false
@@ -2441,6 +2451,10 @@ func (m *appModel) deliverRoutedMsg(msg messages.RoutedMsg) (tea.Model, tea.Cmd)
 		}
 		return m.updateWithLifecycle(image)
 	}
+	if _, changed := msg.Inner.(messages.SidebarSettingsChangedMsg); changed {
+		m.persistPaneSidebar(msg.SessionID)
+		return m, nil
+	}
 	activeID := m.supervisor.ActiveID()
 
 	if msg.SessionID == activeID {
@@ -2515,6 +2529,11 @@ func (m *appModel) deliverRoutedMsg(msg messages.RoutedMsg) (tea.Model, tea.Cmd)
 	updated, effects := updatePageEffects(chatPage, msg.Inner)
 	page := updated.(chat.Page)
 	m.chatPages[msg.SessionID] = page
+	if visible {
+		if editor := m.editors[msg.SessionID]; editor != nil {
+			presentationCmd = tea.Batch(presentationCmd, editor.SetWorking(page.IsWorking()))
+		}
+	}
 	_, sending := msg.Inner.(messages.SendMsg)
 	if visible || sending {
 		if sending && m.history != nil {
@@ -2953,7 +2972,12 @@ func (m *appModel) handleSwitchTab(sessionID string) (tea.Model, tea.Cmd) {
 	}
 
 	if previousPaneID != sessionID {
-		m.syncPaneSidebarSettings()
+		chat.CancelSidebarPointer(m.chatPage)
+		m.completionEpoch++
+		m.updateCompletionsCmd(completion.CloseMsg{})
+		if owner, ok := m.editor.(interface{ CancelCompletions() }); ok {
+			owner.CancelCompletions()
+		}
 		m.previousSessions = append(m.previousSessions, previousPaneID)
 		if len(m.previousSessions) > 64 {
 			m.previousSessions = m.previousSessions[len(m.previousSessions)-64:]
@@ -2984,10 +3008,14 @@ func (m *appModel) handleSwitchTab(sessionID string) (tea.Model, tea.Cmd) {
 		closeBackgroundDialogCmd = m.updateDialogCmd(dialog.HideDialogMsg{})
 	}
 
-	// Capture the displayed interpolation before deactivation snaps hidden state.
-	sidebarSnapshot := chat.CaptureSidebarPresentation(m.chatPage)
-	// Hidden pages do not receive shared ticks; release their finite presentation leases.
-	presentationCmd := chat.SetSidebarPresentationActive(m.chatPage, false)
+	// Interpolate a replacement sidebar only in the single-pane shell. Crossing
+	// between visible panes must not transfer geometry or stop the old pane's animations.
+	var sidebarSnapshot sidebar.PresentationSnapshot
+	var presentationCmd tea.Cmd
+	if !m.panesEnabled() {
+		sidebarSnapshot = chat.CaptureSidebarPresentation(m.chatPage)
+		presentationCmd = chat.SetSidebarPresentationActive(m.chatPage, false)
+	}
 	responseClearCmd := tea.Batch(presentationCmd, m.clearResponsePrompt())
 
 	// Blur current editor before switching
@@ -3002,11 +3030,9 @@ func (m *appModel) handleSwitchTab(sessionID string) (tea.Model, tea.Cmd) {
 	_, pageExists := m.chatPages[sessionID]
 	_, editorExists := m.editors[sessionID]
 
-	var sidebarCmd tea.Cmd
 	if !pageExists || !editorExists {
 		// Create all missing components at once.
 		m.initSessionComponents(sessionID, runner.App, runner.App.Session())
-		sidebarCmd = m.applySidebarCollapsed(sessionID)
 	} else {
 		// Reuse existing components — just update convenience pointers.
 		m.application = runner.App
@@ -3025,7 +3051,8 @@ func (m *appModel) handleSwitchTab(sessionID string) (tea.Model, tea.Cmd) {
 	m.workingSpinner.Stop()
 	m.workingSpinner = spinner.NewWithStyleProvider(m.ar, spinner.ModeSpinnerOnly, func() lipgloss.Style { return styles.SpinnerDotsHighlightStyle })
 
-	cmds := []tea.Cmd{workspaceTabCmd, responseClearCmd, sidebarCmd, keyboardCmd, m.ensurePaneWorkspaceComponents(), chat.SetSidebarPresentationActive(m.chatPage, true)}
+	m.restoreTabSidebar(sessionID)
+	cmds := []tea.Cmd{workspaceTabCmd, responseClearCmd, keyboardCmd, m.ensurePaneWorkspaceComponents(), chat.SetSidebarPresentationActive(m.chatPage, true)}
 
 	if !pageExists || !editorExists {
 		if !pageExists {
@@ -3041,7 +3068,7 @@ func (m *appModel) handleSwitchTab(sessionID string) (tea.Model, tea.Cmd) {
 
 	// resizeAll applies geometry synchronously; no Init/history/media replay is
 	// needed to animate an already-open or restored destination's sidebar.
-	if pageExists && editorExists {
+	if pageExists && editorExists && !m.panesEnabled() {
 		// Only cached destinations inherit the outgoing sidebar placement.
 		cmds = append(cmds, chat.TransitionSidebarFrom(m.chatPage, sidebarSnapshot))
 	}
@@ -3057,20 +3084,6 @@ func (m *appModel) handleSwitchTab(sessionID string) (tea.Model, tea.Cmd) {
 	cmds = append(cmds, m.refreshPlanSidebarCmd())
 
 	return m, tea.Batch(cmds...)
-}
-
-// applySidebarCollapsed applies and consumes the persisted sidebar collapsed state
-// for the given tab ID. Returns a resize command if the state was applied, nil otherwise.
-func (m *appModel) applySidebarCollapsed(sessionID string) tea.Cmd {
-	collapsed, ok := m.pendingSidebarCollapsed[sessionID]
-	if !ok {
-		return nil
-	}
-	if page := m.chatPages[sessionID]; page != nil {
-		page.SetSidebarSettings(chat.SidebarSettings{Collapsed: collapsed})
-	}
-	delete(m.pendingSidebarCollapsed, sessionID)
-	return m.resizeAll()
 }
 
 func (m *appModel) discardStashedDialog(sessionID string) {
@@ -3201,44 +3214,29 @@ func (m *appModel) replayElicitationEvent(ev *runtime.ElicitationRequestEvent) t
 	}
 }
 
-// handleReorderTab moves a tab from one position to another.
+// Reorder in the originating group even if another pane owns keyboard focus.
 func (m *appModel) handleReorderTab(msg messages.ReorderTabMsg) tea.Cmd {
-	w := &m.paneWorkspaces
-	if msg.FromIdx < 0 || msg.FromIdx >= len(w.order) || msg.ToIdx < 0 || msg.ToIdx >= len(w.order) || msg.FromIdx == msg.ToIdx {
+	m.savePaneWorkspace(m.paneFocus())
+	owner := m.paneWorkspaces.active
+	if owner == nil {
 		return nil
 	}
-	owner := w.order[msg.FromIdx]
-	w.order = slices.Delete(w.order, msg.FromIdx, msg.FromIdx+1)
-	w.order = slices.Insert(w.order, msg.ToIdx, owner)
+	g := owner.focusedGroup()
+	if msg.SessionID != "" {
+		g = owner.groupByRoute[msg.SessionID]
+	}
+	if g == nil || msg.FromIdx < 0 || msg.FromIdx >= len(g.tabs) || msg.ToIdx < 0 || msg.ToIdx >= len(g.tabs) || msg.FromIdx == msg.ToIdx {
+		return nil
+	}
+	id := g.tabs[msg.FromIdx]
+	if msg.SessionID != "" && msg.SessionID != id {
+		return nil
+	}
+	g.tabs = slices.Delete(g.tabs, msg.FromIdx, msg.FromIdx+1)
+	g.tabs = slices.Insert(g.tabs, msg.ToIdx, id)
+	m.syncSupervisorTabOrder()
 	tabCmd := m.refreshWorkspaceTabs()
 	m.viewCacheValid = false
-	// Keep supervisor order grouped too: route guards still use its identities.
-	var routes []string
-	for _, workspace := range w.order {
-		routes = append(routes, w.members(workspace)...)
-	}
-	for to, route := range routes {
-		tabs, _ := m.supervisor.GetTabs()
-		for from, tab := range tabs {
-			if tab.SessionID == route {
-				m.supervisor.ReorderTab(from, to)
-				break
-			}
-		}
-	}
-	// Keep session restoration ordered while persisting workspace topology.
-	if m.tuiStore != nil {
-		var ids []string
-		for _, workspace := range w.order {
-			for _, route := range w.members(workspace) {
-				ids = append(ids, m.persistedSessionID(route))
-			}
-		}
-		if err := m.persistTabOrder(ids); err != nil {
-			slog.Warn("Failed to persist tab reorder", "error", err)
-		}
-		m.persistPaneWorkspaceState()
-	}
 	return tabCmd
 }
 
@@ -3400,7 +3398,7 @@ func (m *appModel) closeTabView(sessionID string, selectNext bool) (tea.Model, t
 	delete(m.missedHistoryBaseline, sessionID)
 	delete(m.panelData, sessionID)
 	delete(m.pendingRestores, sessionID)
-	delete(m.pendingSidebarCollapsed, sessionID)
+	delete(m.pendingSidebars, sessionID)
 	m.discardStashedDialog(sessionID)
 
 	cmds := []tea.Cmd{hintCmd}
@@ -3456,8 +3454,7 @@ func (m *appModel) handleWindowResize(width, height int) tea.Cmd {
 	}
 	m.cancelPaneGeometry()
 	m.wWidth, m.wHeight = width, height
-
-	tabCmd := m.tabBar.SetWidth(tabFrameWidth(width))
+	chat.CancelSidebarPointer(m.chatPage)
 
 	m.width = width
 	m.height = height
@@ -3466,7 +3463,7 @@ func (m *appModel) handleWindowResize(width, height int) tea.Cmd {
 		m.ready = true
 	}
 
-	return tea.Batch(tabCmd, m.resizeAll())
+	return m.resizeAll()
 }
 
 const (
@@ -3673,81 +3670,85 @@ func (m *appModel) resizeAll() tea.Cmd {
 		remaining -= m.tabsHeight
 		m.contextHeight = min(contextbar.Height, remaining)
 	}
-	chromeHeight := m.separatorHeight + m.tabsHeight + m.contextHeight + m.messageBarHeight()
-	column := m.composerColumn()
-	// The dock (tabs, editor, context usage) shares one column; the footer does not.
-	if m.tabBar != nil {
-		cmds = append(cmds, m.tabBar.SetWidth(m.tabWidth()))
-	}
-	if !m.leanMode && m.contextBar != nil {
-		m.contextBar.SetWidth(max(0, column.W-2*styles.EditorHMargin))
-	}
-	if viewport, ok := m.editor.(editor.ViewportLayout); ok {
-		viewport.SetViewportSize(max(1, column.W), max(1, height-chromeHeight))
-	}
-	frame := m.editorFrame()
-	innerWidth := max(1, column.W-frame.GetHorizontalFrameSize())
-	maxTextHeight := m.composerMaxTextHeight()
-
-	// Measure wrapping at the new width without first snapping the displayed height.
-	allocatedEditorHeight := max(1, m.editorHeight)
-	cmds = append(cmds, m.editor.SetSize(innerWidth, allocatedEditorHeight))
-	targetEditorHeight := min(maxTextHeight, max(1, m.editor.ContentLineCount()))
-	if m.manualEditorHeight > 0 {
-		// A drag chooses a fixed height, not a floor for automatic growth.
-		// Keep the choice intact when the terminal temporarily clamps it.
-		targetEditorHeight = min(maxTextHeight, m.manualEditorHeight)
-	}
-	if m.reviewFocused() {
-		targetEditorHeight = 1
-	}
-	// A smaller terminal must clamp immediately, but that is not permission
-	// to collapse all the way to shorter content without the usual hold.
-	if m.editorHeight > maxTextHeight {
-		m.editorHeightMotion.Cancel()
-		m.editorHeight = maxTextHeight
-		m.editorHeightTarget = 0
-	}
-	if m.editorHistoryValue != m.editor.Value() {
-		m.editorHistoryValue = ""
-	}
-	if targetEditorHeight == m.editorHeight || m.editorHeight == 0 ||
-		(targetEditorHeight > m.editorHeight && m.editorHistoryValue == "" && !m.editorHeightReviewFocusTransition) ||
-		(m.manualEditorHeight > 0 && !m.editorHeightReviewFocusTransition) {
-		m.editorHeightMotion.Cancel()
-		m.editorShrinkDelayed = false
-		m.editorHistoryValue = ""
-		m.editorHeight = targetEditorHeight
-		m.editorHeightTarget = targetEditorHeight
-	} else if targetEditorHeight != m.editorHeightTarget ||
-		(m.editorHeightReviewFocusTransition && targetEditorHeight != m.editorHeight && m.editorShrinkDelayed) {
-		m.editorHeightFrom, m.editorHeightTarget = m.editorHeight, targetEditorHeight
-		if !m.editorHeightMotion.Running() {
-			m.editorHeightMotion.SetRuntime(m.ar)
+	if m.tiledPanesActive() {
+		m.contentHeight = max(0, height-m.messageBarHeight())
+	} else {
+		chromeHeight := m.separatorHeight + m.tabsHeight + m.contextHeight + m.messageBarHeight()
+		column := m.composerColumn()
+		// The dock (tabs, editor, context usage) shares one column; the footer does not.
+		if m.tabBar != nil {
+			cmds = append(cmds, m.tabBar.SetWidth(m.tabWidth()))
 		}
-		// History growth shares the shrink easing without delaying recalled text.
-		duration, easing := editorShrinkDuration, animation.EaseOutCubic
-		m.editorShrinkDelayed = targetEditorHeight < m.editorHeight && !m.reviewFocused()
-		if m.editorShrinkDelayed {
-			duration, easing = editorShrinkDelay+editorShrinkDuration, delayedEditorShrink
+		if !m.leanMode && m.contextBar != nil {
+			m.contextBar.SetWidth(max(0, column.W-2*styles.EditorHMargin))
 		}
-		cmds = append(cmds, m.editorHeightMotion.Start(duration, easing))
-	}
-	m.editorHeightReviewFocusTransition = false
-	if m.editorHeight != allocatedEditorHeight {
-		cmds = append(cmds, m.editor.SetSize(innerWidth, m.editorHeight))
-	}
-	_, editorHeight := m.editor.GetSize()
-	if banner, ok := m.editor.(editor.BannerLayout); ok {
-		banner.SetBannerWidth(max(1, column.W))
-	}
-	if banner, ok := m.editor.(editor.BannerHeightLimit); ok {
-		banner.SetBannerMaxHeight(max(0, height-chromeHeight-editorHeight-paneMinHeight))
-	}
-	editorRenderedHeight := editorHeight + m.editor.BannerHeight()
+		if viewport, ok := m.editor.(editor.ViewportLayout); ok {
+			viewport.SetViewportSize(max(1, column.W), max(1, height-chromeHeight))
+		}
+		frame := m.editorFrame()
+		innerWidth := max(1, column.W-frame.GetHorizontalFrameSize())
+		maxTextHeight := m.composerMaxTextHeight()
 
-	// Content gets remaining space
-	m.contentHeight = max(0, height-chromeHeight-editorRenderedHeight)
+		// Measure wrapping at the new width without first snapping the displayed height.
+		allocatedEditorHeight := max(1, m.editorHeight)
+		cmds = append(cmds, m.editor.SetSize(innerWidth, allocatedEditorHeight))
+		targetEditorHeight := min(maxTextHeight, max(1, m.editor.ContentLineCount()))
+		if m.manualEditorHeight > 0 {
+			// A drag chooses a fixed height, not a floor for automatic growth.
+			// Keep the choice intact when the terminal temporarily clamps it.
+			targetEditorHeight = min(maxTextHeight, m.manualEditorHeight)
+		}
+		if m.reviewFocused() {
+			targetEditorHeight = 1
+		}
+		// A smaller terminal must clamp immediately, but that is not permission
+		// to collapse all the way to shorter content without the usual hold.
+		if m.editorHeight > maxTextHeight {
+			m.editorHeightMotion.Cancel()
+			m.editorHeight = maxTextHeight
+			m.editorHeightTarget = 0
+		}
+		if m.editorHistoryValue != m.editor.Value() {
+			m.editorHistoryValue = ""
+		}
+		if targetEditorHeight == m.editorHeight || m.editorHeight == 0 ||
+			(targetEditorHeight > m.editorHeight && m.editorHistoryValue == "" && !m.editorHeightReviewFocusTransition) ||
+			(m.manualEditorHeight > 0 && !m.editorHeightReviewFocusTransition) {
+			m.editorHeightMotion.Cancel()
+			m.editorShrinkDelayed = false
+			m.editorHistoryValue = ""
+			m.editorHeight = targetEditorHeight
+			m.editorHeightTarget = targetEditorHeight
+		} else if targetEditorHeight != m.editorHeightTarget ||
+			(m.editorHeightReviewFocusTransition && targetEditorHeight != m.editorHeight && m.editorShrinkDelayed) {
+			m.editorHeightFrom, m.editorHeightTarget = m.editorHeight, targetEditorHeight
+			if !m.editorHeightMotion.Running() {
+				m.editorHeightMotion.SetRuntime(m.ar)
+			}
+			// History growth shares the shrink easing without delaying recalled text.
+			duration, easing := editorShrinkDuration, animation.EaseOutCubic
+			m.editorShrinkDelayed = targetEditorHeight < m.editorHeight && !m.reviewFocused()
+			if m.editorShrinkDelayed {
+				duration, easing = editorShrinkDelay+editorShrinkDuration, delayedEditorShrink
+			}
+			cmds = append(cmds, m.editorHeightMotion.Start(duration, easing))
+		}
+		m.editorHeightReviewFocusTransition = false
+		if m.editorHeight != allocatedEditorHeight {
+			cmds = append(cmds, m.editor.SetSize(innerWidth, m.editorHeight))
+		}
+		_, editorHeight := m.editor.GetSize()
+		if banner, ok := m.editor.(editor.BannerLayout); ok {
+			banner.SetBannerWidth(max(1, column.W))
+		}
+		if banner, ok := m.editor.(editor.BannerHeightLimit); ok {
+			banner.SetBannerMaxHeight(max(0, height-chromeHeight-editorHeight-paneMinHeight))
+		}
+		editorRenderedHeight := editorHeight + m.editor.BannerHeight()
+
+		// Content gets remaining space
+		m.contentHeight = max(0, height-chromeHeight-editorRenderedHeight)
+	}
 	// Both shells host canonical dialogs and completions; lean only omits
 	// tab/tour geometry, not nonvisual command functionality.
 	cmds = append(cmds, m.resizePanes(), m.layoutGitReview(), m.updateDialogCmd(tea.WindowSizeMsg{Width: width, Height: height}))
@@ -3756,9 +3757,7 @@ func (m *appModel) resizeAll() tea.Cmd {
 		m.tour.SetSize(width, height, m.contentHeight)
 	}
 
-	// The popup ends before the banner/editor, including all allocated chrome.
-	m.completions.SetEditorBottom(max(0, height-m.composerLayout().bannerTop))
-	cmds = append(cmds, m.updateCompletionsCmd(tea.WindowSizeMsg{Width: max(1, m.composerColumn().W), Height: height}))
+	cmds = append(cmds, m.resizeCompletions())
 
 	m.notification.SetSize(width, height)
 
@@ -4026,7 +4025,7 @@ func (m *appModel) switchFocus() (tea.Model, tea.Cmd) {
 		// never gets silently accepted in place of opening a fresh, current
 		// candidate popup - see regression test for the bug this guards against.
 		if cmd := m.editor.TryStartArgumentCompletion(); cmd != nil {
-			return m, cmd
+			return m, m.scopeCompletionCommand(cmd)
 		}
 		// Otherwise, accept a pending suggestion if there is one.
 		if cmd := m.editor.AcceptSuggestion(); cmd != nil {
@@ -4127,6 +4126,52 @@ func (m *appModel) canRestorePointerCache(msg tea.Msg) bool {
 	return ok && page.PointerTargetsMessages(x, y)
 }
 
+func (m *appModel) paneDockHit(x, y int) (string, composerDock, layoutRegion, bool) {
+	if !m.panesEnabled() || len(m.paneDocks) == 0 {
+		return "", composerDock{}, regionOutside, false
+	}
+	for _, id := range m.paneLayout().Sessions() {
+		d, ok := m.paneDocks[id]
+		if !ok || x < d.column.X || x >= d.column.X+d.column.W || y < d.rows.bannerTop || y >= d.rows.contextBottom {
+			continue
+		}
+		switch {
+		case y < d.rows.separatorTop:
+			return id, d, regionContextBar, true
+		case y < d.rows.tabsTop:
+			return id, d, regionResizeHandle, true
+		case y < d.rows.editorTop:
+			return id, d, regionTabBar, true
+		case y < d.rows.editorBottom:
+			return id, d, regionEditor, true
+		default:
+			return id, d, regionContextUsage, true
+		}
+	}
+	return "", composerDock{}, regionOutside, false
+}
+
+func (m *appModel) pointerTargetAt(x, y int) (string, composerDock, layoutRegion) {
+	if y >= m.height || y < 0 || m.err != nil || !m.ready {
+		return "", composerDock{}, regionOutside
+	}
+	if m.messageBarHeight() > 0 && y >= m.height-m.messageBarHeight() {
+		return "", composerDock{}, regionMessageBar
+	}
+	if id, d, region, ok := m.paneDockHit(x, y); ok {
+		return id, d, region
+	}
+	if m.panesEnabled() && len(m.paneDocks) > 0 {
+		return m.paneAt(x, y), composerDock{}, regionContent
+	}
+	return m.paneFocus(), m.composerDock(), m.hitTestRegion(y)
+}
+
+func (m *appModel) dockResizeHit(d composerDock, x, y int) bool {
+	return !m.leanMode && m.separatorHeight > 0 && !m.dialogMgr.Open() && m.err == nil && m.ready &&
+		y == d.rows.separatorTop && x >= d.column.X && x < d.column.X+d.column.W && y >= 0 && y < m.height
+}
+
 // composerResizeHit addresses the restored separator row, never editor text,
 // tabs, sidebar content or a modal overlay.
 func (m *appModel) composerResizeHit(x, y int) bool {
@@ -4176,14 +4221,20 @@ func (m *appModel) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) 
 		m.clearVisiblePointerHover()
 		// Background dialogs (e.g. pending elicitations) let tab-bar clicks
 		// pass through so the user can keep navigating between tabs.
-		if !m.dialogMgr.Closing() && m.dialogMgr.TopIsBackground() && !m.leanMode && m.hitTestRegion(msg.Y) == regionTabBar {
-			adjustedMsg := msg
-			adjustedMsg.X = msg.X - m.tabOrigin()
-			adjustedMsg.Y = msg.Y - m.composerLayout().tabsTop
-			if cmd := m.tabBar.Update(adjustedMsg); cmd != nil {
-				return m, cmd
+		if !m.dialogMgr.Closing() && m.dialogMgr.TopIsBackground() && !m.leanMode {
+			if targetPane, dock, region := m.pointerTargetAt(msg.X, msg.Y); region == regionTabBar {
+				adjustedMsg := msg
+				adjustedMsg.X = msg.X - dock.tabOrigin()
+				adjustedMsg.Y = msg.Y - dock.rows.tabsTop
+				tb := m.paneTabBar(targetPane)
+				if tb == nil {
+					tb = m.tabBar
+				}
+				if cmd := tb.Update(adjustedMsg); cmd != nil {
+					return m, cmd
+				}
+				return m, nil
 			}
-			return m, nil
 		}
 		return m.forwardDialog(msg)
 	}
@@ -4204,11 +4255,11 @@ func (m *appModel) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) 
 	if m.beginPaneGesture(msg) {
 		return m, nil
 	}
-	if m.sidebarContinuationAt(msg.X, msg.Y) {
+	if !m.panesEnabled() && m.sidebarContinuationAt(msg.X, msg.Y) {
 		return m.forwardChat(msg)
 	}
-	region := m.hitTestRegion(msg.Y)
-	if region != regionContent && !m.sidebarContinuationAt(msg.X, msg.Y) {
+	targetPane, dock, region := m.pointerTargetAt(msg.X, msg.Y)
+	if region != regionContent && (m.panesEnabled() || !m.sidebarContinuationAt(msg.X, msg.Y)) {
 		m.clearVisiblePointerHover()
 	}
 	if region != regionMessageBar {
@@ -4245,18 +4296,37 @@ func (m *appModel) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) 
 		return m.forwardChat(msg)
 
 	case regionResizeHandle:
-		if msg.Button == tea.MouseLeft && m.composerResizeHit(msg.X, msg.Y) {
-			m.isDragging = true
+		if msg.Button == tea.MouseLeft {
+			var switchCmd tea.Cmd
+			if targetPane != "" && targetPane != m.paneFocus() {
+				_, switchCmd = m.handleSwitchTab(targetPane)
+			}
+			if m.dockResizeHit(dock, msg.X, msg.Y) || m.composerResizeHit(msg.X, msg.Y) {
+				m.isDragging = true
+			}
+			return m, switchCmd
 		}
 		return m, nil
 
 	case regionTabBar:
+		var switchCmd tea.Cmd
+		if targetPane != "" && targetPane != m.paneFocus() {
+			_, switchCmd = m.handleSwitchTab(targetPane)
+		}
+		tb := m.paneTabBar(targetPane)
+		if tb == nil {
+			tb = m.tabBar
+		}
 		// Adjust coordinates for tab bar (relative to its start, accounting for padding)
 		adjustedMsg := msg
-		adjustedMsg.X = msg.X - m.tabOrigin()
-		adjustedMsg.Y = msg.Y - m.composerLayout().tabsTop
-		if cmd := m.tabBar.Update(adjustedMsg); cmd != nil {
-			return m, cmd
+		adjustedMsg.X = msg.X - dock.tabOrigin()
+		adjustedMsg.Y = msg.Y - dock.rows.tabsTop
+		return m, tea.Batch(switchCmd, tb.Update(adjustedMsg))
+
+	case regionContextUsage:
+		if msg.Button == tea.MouseLeft && targetPane != "" && targetPane != m.paneFocus() {
+			_, switchCmd := m.handleSwitchTab(targetPane)
+			return m, switchCmd
 		}
 		return m, nil
 
@@ -4264,18 +4334,24 @@ func (m *appModel) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) 
 		if msg.Button != tea.MouseLeft {
 			return m, nil
 		}
-		if preview, ok := m.editor.AttachmentAtPosition(msg.X-m.composerColumn().X, msg.Y-m.composerLayout().bannerTop); ok {
+		var switchCmd tea.Cmd
+		if targetPane != "" && targetPane != m.paneFocus() {
+			_, switchCmd = m.handleSwitchTab(targetPane)
+		}
+		if preview, ok := m.editor.AttachmentAtPosition(msg.X-dock.column.X, msg.Y-dock.rows.bannerTop); ok {
 			if preview.IsImage {
 				supported := m.imageWriter != nil && m.imageWriter.Supported()
 				previewDialog := dialog.NewImageAttachmentPreviewDialog(m.ar, preview.Title, preview.MIME, preview.ImageData, supported)
 				previewDialog.Update(dialog.ImageCellSizeMsg(m.imageCellSize))
-				return m.forwardDialog(dialog.OpenDialogMsg{Model: previewDialog})
+				model, cmd := m.forwardDialog(dialog.OpenDialogMsg{Model: previewDialog})
+				return model, tea.Batch(switchCmd, cmd)
 			}
-			return m.forwardDialog(dialog.OpenDialogMsg{Model: dialog.NewAttachmentPreviewDialog(m.ar, preview.Title, preview.Content)})
+			model, cmd := m.forwardDialog(dialog.OpenDialogMsg{Model: dialog.NewAttachmentPreviewDialog(m.ar, preview.Title, preview.Content)})
+			return model, tea.Batch(switchCmd, cmd)
 		}
 		banner, ok := m.editor.(editor.BannerLayout)
-		if !ok || !banner.ContextBarToggleAt(msg.X-m.composerColumn().X, msg.Y-m.composerLayout().bannerTop) {
-			return m, nil
+		if !ok || !banner.ContextBarToggleAt(msg.X-dock.column.X, msg.Y-dock.rows.bannerTop) {
+			return m, switchCmd
 		}
 		m.editor.SetContextBarFocused(true)
 		m.editor.Blur()
@@ -4283,21 +4359,25 @@ func (m *appModel) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) 
 		m.focusedPanel = PanelEditor
 		m.editor.ToggleContextBar()
 		cmd := m.resizeAll()
-		return m, cmd
+		return m, tea.Batch(switchCmd, cmd)
 
 	case regionEditor:
-		column := m.composerColumn()
+		column := dock.column
 		if msg.X < column.X || msg.X >= column.X+column.W {
 			return m, nil
+		}
+		var switchCmd tea.Cmd
+		if targetPane != "" && targetPane != m.paneFocus() {
+			_, switchCmd = m.handleSwitchTab(targetPane)
 		}
 		m.editor.SetContextBarFocused(false)
 		if ws := m.activeReview(); ws != nil && m.reviewModel() != nil && m.reviewCommentInput == nil {
 			cmd := m.startReviewGeneralInput(ws.anchor)
 			if input, ok := m.editor.(reviewCommentEditor); ok && input.CommentInputActive() {
 				adjustedMsg := msg
-				adjustedMsg.X = msg.X - m.composerColumn().X - m.editorFrame().GetMarginLeft() - m.editorFrame().GetPaddingLeft()
-				adjustedMsg.Y = msg.Y - m.editorTop() - m.editorFrame().GetPaddingTop()
-				return m, tea.Batch(cmd, m.updateEditorCmd(adjustedMsg))
+				adjustedMsg.X = msg.X - dock.column.X - m.editorFrame().GetMarginLeft() - m.editorFrame().GetPaddingLeft()
+				adjustedMsg.Y = msg.Y - dock.rows.editorTop - m.editorFrame().GetPaddingTop()
+				return m, tea.Batch(switchCmd, cmd, m.updateEditorCmd(adjustedMsg))
 			}
 		}
 		if m.focusedPanel != PanelEditor {
@@ -4306,9 +4386,9 @@ func (m *appModel) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) 
 		}
 		// Adjust coordinates for editor padding
 		adjustedMsg := msg
-		adjustedMsg.X = msg.X - m.composerColumn().X - m.editorFrame().GetMarginLeft() - m.editorFrame().GetPaddingLeft()
-		adjustedMsg.Y = msg.Y - m.editorTop() - m.editorFrame().GetPaddingTop()
-		return m, tea.Batch(m.updateEditorCmd(adjustedMsg), m.editor.Focus())
+		adjustedMsg.X = msg.X - dock.column.X - m.editorFrame().GetMarginLeft() - m.editorFrame().GetPaddingLeft()
+		adjustedMsg.Y = msg.Y - dock.rows.editorTop - m.editorFrame().GetPaddingTop()
+		return m, tea.Batch(switchCmd, m.updateEditorCmd(adjustedMsg), m.editor.Focus())
 	}
 
 	return m, nil
@@ -4330,14 +4410,17 @@ func (m *appModel) handleMouseMotion(msg tea.MouseMotionMsg) (tea.Model, tea.Cmd
 			if hover.CancelBannerHover() {
 				m.viewCacheValid = false
 			}
-		} else if m.hitTestRegion(msg.Y) == regionContextBar {
-			hover.HoverBanner(msg.X-m.composerColumn().X, msg.Y-m.composerLayout().bannerTop)
+		} else if targetPane, dock, region := m.pointerTargetAt(msg.X, msg.Y); region == regionContextBar && targetPane == m.paneFocus() {
+			hover.HoverBanner(msg.X-dock.column.X, msg.Y-dock.rows.bannerTop)
 		} else {
 			hover.HoverBanner(-1, -1)
 		}
 	}
 	if cmd, captured := m.routeMessagesScrollbar(msg, false); captured {
 		return m, tea.Batch(m.clearVisiblePointerHover(), cmd)
+	}
+	if chat.SidebarPointerCaptured(m.chatPage) {
+		return m.forwardChat(msg)
 	}
 	if m.paneGesture != nil {
 		m.clearVisiblePointerHover()
@@ -4348,11 +4431,28 @@ func (m *appModel) handleMouseMotion(msg tea.MouseMotionMsg) (tea.Model, tea.Cmd
 		m.clearVisiblePointerHover()
 		var hoverCmd tea.Cmd
 		if !m.leanMode && !m.dialogMgr.Closing() && m.dialogMgr.TopIsBackground() {
-			y := -1
-			if m.hitTestRegion(msg.Y) == regionTabBar {
-				y = msg.Y - m.composerLayout().tabsTop
+			if len(m.paneDocks) > 0 && m.panesEnabled() {
+				var hoverCmds []tea.Cmd
+				for _, id := range m.paneLayout().Sessions() {
+					d, ok := m.paneDocks[id]
+					tb := m.paneTabBar(id)
+					if !ok || tb == nil {
+						continue
+					}
+					y := -1
+					if msg.X >= d.column.X && msg.X < d.column.X+d.column.W && msg.Y >= d.rows.tabsTop && msg.Y < d.rows.editorTop {
+						y = msg.Y - d.rows.tabsTop
+					}
+					hoverCmds = append(hoverCmds, tb.UpdateHover(msg.X-d.tabOrigin(), y))
+				}
+				hoverCmd = tea.Batch(hoverCmds...)
+			} else {
+				y := -1
+				if m.hitTestRegion(msg.Y) == regionTabBar {
+					y = msg.Y - m.composerLayout().tabsTop
+				}
+				hoverCmd = m.tabBar.UpdateHover(msg.X-m.tabOrigin(), y)
 			}
-			hoverCmd = m.tabBar.UpdateHover(msg.X-m.tabOrigin(), y)
 		}
 		dialogCmd := m.updateDialogCmd(msg)
 		return m, tea.Batch(hoverCmd, dialogCmd)
@@ -4406,17 +4506,41 @@ func (m *appModel) handleMouseMotion(msg tea.MouseMotionMsg) (tea.Model, tea.Cmd
 		return m, batchWith(tea.Batch(m.clearVisiblePointerHover(), cmd))
 	}
 
-	if !m.leanMode && (!m.dialogMgr.Open() || (!m.dialogMgr.Closing() && m.dialogMgr.TopIsBackground()) || m.tabBar.HasPointerCapture()) {
-		captured := m.tabBar.HasPointerCapture()
-		adjustedMsg := msg
-		adjustedMsg.X = msg.X - m.tabOrigin()
-		adjustedMsg.Y = -1
-		if m.hitTestRegion(msg.Y) == regionTabBar && (!m.dialogMgr.Open() || (!m.dialogMgr.Closing() && m.dialogMgr.TopIsBackground())) {
-			adjustedMsg.Y = msg.Y - m.composerLayout().tabsTop
-		}
-		cmds = append(cmds, m.tabBar.Update(adjustedMsg))
-		if captured {
-			return m, tea.Batch(append(cmds, m.clearVisiblePointerHover())...)
+	if !m.leanMode {
+		if len(m.paneDocks) > 0 && m.panesEnabled() {
+			for _, id := range m.paneLayout().Sessions() {
+				d, ok := m.paneDocks[id]
+				tb := m.paneTabBar(id)
+				if !ok || tb == nil {
+					continue
+				}
+				captured := tb.HasPointerCapture()
+				if !m.dialogMgr.Open() || (!m.dialogMgr.Closing() && m.dialogMgr.TopIsBackground()) || captured {
+					adjustedMsg := msg
+					adjustedMsg.X = msg.X - d.tabOrigin()
+					adjustedMsg.Y = -1
+					if msg.X >= d.column.X && msg.X < d.column.X+d.column.W && msg.Y >= d.rows.tabsTop && msg.Y < d.rows.editorTop &&
+						(!m.dialogMgr.Open() || (!m.dialogMgr.Closing() && m.dialogMgr.TopIsBackground())) {
+						adjustedMsg.Y = msg.Y - d.rows.tabsTop
+					}
+					cmds = append(cmds, tb.Update(adjustedMsg))
+					if captured {
+						return m, tea.Batch(append(cmds, m.clearVisiblePointerHover())...)
+					}
+				}
+			}
+		} else if !m.dialogMgr.Open() || (!m.dialogMgr.Closing() && m.dialogMgr.TopIsBackground()) || m.tabBar.HasPointerCapture() {
+			captured := m.tabBar.HasPointerCapture()
+			adjustedMsg := msg
+			adjustedMsg.X = msg.X - m.tabOrigin()
+			adjustedMsg.Y = -1
+			if m.hitTestRegion(msg.Y) == regionTabBar && (!m.dialogMgr.Open() || (!m.dialogMgr.Closing() && m.dialogMgr.TopIsBackground())) {
+				adjustedMsg.Y = msg.Y - m.composerLayout().tabsTop
+			}
+			cmds = append(cmds, m.tabBar.Update(adjustedMsg))
+			if captured {
+				return m, tea.Batch(append(cmds, m.clearVisiblePointerHover())...)
+			}
 		}
 	}
 
@@ -4435,11 +4559,11 @@ func (m *appModel) handleMouseMotion(msg tea.MouseMotionMsg) (tea.Model, tea.Cmd
 	}
 
 	// Update hover state for resize handle
-	region := m.hitTestRegion(msg.Y)
+	_, _, region := m.pointerTargetAt(msg.X, msg.Y)
 	handleHovered := m.composerResizeHit(msg.X, msg.Y)
 	m.isHoveringHandle = handleHovered
 	m.setComposerGripHover(handleHovered, handleHovered && m.composerGripHandleAt(msg.X, msg.Y))
-	if m.sidebarContinuationAt(msg.X, msg.Y) {
+	if !m.panesEnabled() && m.sidebarContinuationAt(msg.X, msg.Y) {
 		m.clearVisiblePointerHoverExcept(m.paneFocus())
 		model, cmd := m.forwardChat(msg)
 		return model, batchWith(cmd)
@@ -4448,6 +4572,13 @@ func (m *appModel) handleMouseMotion(msg tea.MouseMotionMsg) (tea.Model, tea.Cmd
 		// The chat page sees no motion outside the content region, so end its
 		// sidebar edge hover here rather than leaving the grip lit.
 		chat.ClearSidebarEdgeHover(m.chatPage)
+		if m.panePresentationEnabled() {
+			for _, id := range m.panes.Sessions() {
+				if id != m.paneFocus() && m.paneVisible(id) {
+					chat.ClearSidebarEdgeHover(m.chatPages[id])
+				}
+			}
+		}
 		m.clearVisiblePointerHover()
 	}
 	switch region {
@@ -4512,6 +4643,9 @@ func (m *appModel) handleMouseRelease(msg tea.MouseReleaseMsg) (tea.Model, tea.C
 	if cmd, captured := m.routeMessagesScrollbar(msg, true); captured {
 		return m, cmd
 	}
+	if chat.SidebarPointerCaptured(m.chatPage) {
+		return m.forwardChat(msg)
+	}
 	if m.paneGesture != nil {
 		cmd := m.releasePaneGesture(msg)
 		return m, cmd
@@ -4525,7 +4659,25 @@ func (m *appModel) handleMouseRelease(msg tea.MouseReleaseMsg) (tea.Model, tea.C
 	}
 
 	// Forward release to tab bar when a tab drag is active.
-	if m.tabBar.HasPointerCapture() {
+	if len(m.paneDocks) > 0 && m.panesEnabled() {
+		for _, id := range m.paneLayout().Sessions() {
+			tb := m.paneTabBar(id)
+			if tb == nil || !tb.HasPointerCapture() {
+				continue
+			}
+			d := m.paneDockFor(id)
+			adjustedMsg := msg
+			adjustedMsg.X = msg.X - d.tabOrigin()
+			adjustedMsg.Y = msg.Y - d.rows.tabsTop
+			if m.dialogMgr.Open() && (!m.dialogMgr.TopIsBackground() || m.dialogMgr.Closing()) {
+				adjustedMsg.Y = -1
+			}
+			if cmd := tb.Update(adjustedMsg); cmd != nil {
+				return m, cmd
+			}
+			return m, nil
+		}
+	} else if m.tabBar.HasPointerCapture() {
 		adjustedMsg := msg
 		adjustedMsg.X = msg.X - m.tabOrigin()
 		adjustedMsg.Y = msg.Y - m.composerLayout().tabsTop
@@ -4553,10 +4705,10 @@ func (m *appModel) handleMouseRelease(msg tea.MouseReleaseMsg) (tea.Model, tea.C
 		return m.forwardChat(msg)
 	}
 
-	if m.sidebarContinuationAt(msg.X, msg.Y) {
+	if !m.panesEnabled() && m.sidebarContinuationAt(msg.X, msg.Y) {
 		return m.forwardChat(msg)
 	}
-	region := m.hitTestRegion(msg.Y)
+	targetPane, dock, region := m.pointerTargetAt(msg.X, msg.Y)
 	switch region {
 	case regionContent:
 		if m.panePresentationEnabled() {
@@ -4565,8 +4717,15 @@ func (m *appModel) handleMouseRelease(msg tea.MouseReleaseMsg) (tea.Model, tea.C
 		return m.forwardChat(msg)
 	case regionEditor:
 		adjustedMsg := msg
-		adjustedMsg.X = msg.X - m.composerColumn().X - m.editorFrame().GetMarginLeft() - m.editorFrame().GetPaddingLeft()
-		adjustedMsg.Y = msg.Y - m.editorTop() - m.editorFrame().GetPaddingTop()
+		adjustedMsg.X = msg.X - dock.column.X - m.editorFrame().GetMarginLeft() - m.editorFrame().GetPaddingLeft()
+		adjustedMsg.Y = msg.Y - dock.rows.editorTop - m.editorFrame().GetPaddingTop()
+		if targetPane != "" && targetPane != m.paneFocus() {
+			if ed, ok := m.editors[targetPane]; ok && ed != nil {
+				updated, cmd := ed.Update(adjustedMsg)
+				m.editors[targetPane] = updated.(editor.Editor)
+				return m, m.routePaneCmd(targetPane, cmd)
+			}
+		}
 		return m.forwardEditor(adjustedMsg)
 	}
 
@@ -4603,25 +4762,35 @@ func (m *appModel) handleWheelCoalesced(msg messages.WheelCoalescedMsg) (tea.Mod
 		}
 	}
 
-	if m.sidebarContinuationAt(msg.X, msg.Y) {
+	if !m.panesEnabled() && m.sidebarContinuationAt(msg.X, msg.Y) {
 		return m.forwardChat(msg)
 	}
-	region := m.hitTestRegion(msg.Y)
+	targetPane, dock, region := m.pointerTargetAt(msg.X, msg.Y)
 	switch region {
 	case regionTabBar:
-		if msg.X < m.tabOrigin() || msg.X >= m.tabOrigin()+m.tabWidth() {
+		if msg.X < dock.tabOrigin() || msg.X >= dock.tabOrigin()+dock.tabWidth() {
 			return m, nil
 		}
-		return m, m.tabBar.Update(messages.WheelCoalescedMsg{Delta: msg.Delta, X: msg.X - m.tabOrigin(), Y: msg.Y - m.composerLayout().tabsTop})
+		tb := m.paneTabBar(targetPane)
+		if tb == nil {
+			tb = m.tabBar
+		}
+		return m, tb.Update(messages.WheelCoalescedMsg{Delta: msg.Delta, X: msg.X - dock.tabOrigin(), Y: msg.Y - dock.rows.tabsTop})
 	case regionContent:
 		if m.panePresentationEnabled() {
 			return m.forwardPanePointer(msg, msg.X, msg.Y, false)
 		}
 		return m.forwardChat(msg)
 	case regionEditor:
-		column := m.composerColumn()
+		column := dock.column
 		if msg.X >= column.X && msg.X < column.X+column.W {
-			m.editor.ScrollByWheel(msg.Delta)
+			if targetPane != "" && targetPane != m.paneFocus() {
+				if ed, ok := m.editors[targetPane]; ok && ed != nil {
+					ed.ScrollByWheel(msg.Delta)
+				}
+			} else {
+				m.editor.ScrollByWheel(msg.Delta)
+			}
 		}
 		return m, nil
 	}
@@ -4713,18 +4882,51 @@ func (m *appModel) editorFrame() lipgloss.Style {
 }
 
 // handleEditorResize adjusts editor height based on drag position.
-func (m *appModel) handleEditorResize(y int) tea.Cmd {
+func (m *appModel) applyEditorResize(y int) bool {
+	if m.panesEnabled() {
+		if dock, ok := m.focusedPaneDock(); ok {
+			focus := m.paneFocus()
+			sepH := dock.rows.tabsTop - dock.rows.separatorTop
+			tabsH := dock.rows.editorTop - dock.rows.tabsTop
+			ctxH := dock.rows.contextBottom - dock.rows.editorBottom
+			paneH := dock.rows.contextBottom
+			if leaf, ok := m.paneGeometry.Panes[focus]; ok && leaf.H > 0 {
+				paneH = leaf.H
+			}
+			maxTextH := m.paneMaxTextHeight(paneH, sepH+tabsH+ctxH)
+			textHeight := max(1, min(dock.rows.contextBottom-y-sepH-tabsH-m.editorFrame().GetVerticalFrameSize()-ctxH, maxTextH))
+			if m.paneManualEditorHeights == nil {
+				m.paneManualEditorHeights = make(map[string]int)
+			}
+			if m.paneManualEditorHeights[focus] == textHeight {
+				return false
+			}
+			m.paneManualEditorHeights[focus] = textHeight
+			m.editorShrinkDelayed = false
+			m.editorHeightMotion.Cancel()
+			m.editorHeight, m.editorHeightTarget = textHeight, textHeight
+			m.viewCacheValid = false
+			return true
+		}
+	}
 	// Attachments are above y, the separator row. Only subtract the rows
 	// below the handle; pickup at its current position must not resize.
 	textHeight := max(1, min(m.height-y-m.separatorHeight-m.tabsHeight-m.editorFrame().GetVerticalFrameSize()-m.contextHeight-m.messageBarHeight(), m.composerMaxTextHeight()))
 	if textHeight == m.editorHeight {
-		return nil
+		return false
 	}
 	m.editorShrinkDelayed = false
 	m.editorHeightMotion.Cancel()
 	m.editorHeight, m.editorHeightTarget = textHeight, textHeight
 	m.editorLines, m.manualEditorHeight = textHeight+1, textHeight
 	m.viewCacheValid = false
+	return true
+}
+
+func (m *appModel) handleEditorResize(y int) tea.Cmd {
+	if !m.applyEditorResize(y) {
+		return nil
+	}
 	return m.resizeAll()
 }
 
@@ -4886,30 +5088,36 @@ func (m *appModel) composeView() tea.View {
 		return m.canvasView(paneClipped(composeRootLayers(layers, m.width, m.height), m.width, m.height), windowTitle, m.chatPage.IsWorking(), true)
 	}
 
-	// Tab bar (above editor)
-	tabBarView := m.tabBar.View()
-
-	// Editor (fixed position, per-session state)
-	editorView := m.composerView()
+	tiledPanes := m.tiledPanesActive()
 
 	// Combine: content | attachments | resize separator | tab bar | editor | context strip
 	var viewParts []string
-	dock := m.composerDock()
 	if m.contentHeight > 0 {
 		viewParts = append(viewParts, contentView)
 	}
-	if dock.height() > 0 {
-		block := m.composerDockView(tabBarView, editorView)
-		viewParts = append(viewParts, positionedClipped(block, m.width, dock.column.X, dock.column.W, dock.height()))
+	if !tiledPanes {
+		// Tab bar (above editor)
+		tabBarView := m.tabBar.View()
+
+		// Editor (fixed position, per-session state)
+		editorView := m.composerView()
+
+		dock := m.composerDock()
+		if dock.height() > 0 {
+			block := m.composerDockView(tabBarView, editorView)
+			viewParts = append(viewParts, positionedClipped(block, m.width, dock.column.X, dock.column.W, dock.height()))
+		}
 	}
 	if m.messageBarHeight() > 0 {
 		viewParts = append(viewParts, m.renderMessageBar())
 	}
 	baseView := lipgloss.JoinVertical(lipgloss.Top, viewParts...)
-	baseView = m.extendAlignedSidebar(baseView)
+	if !tiledPanes {
+		baseView = m.extendAlignedSidebar(baseView)
+	}
 
 	// Handle overlays
-	hasOverlays := m.dialogMgr.Open() || m.notification.Open() || m.completions.Open() || m.tour.Active() || m.tabBar.HasFloatingOverlay() || m.paneGesture != nil || m.paneHydration != nil || m.paneSource != nil
+	hasOverlays := m.dialogMgr.Open() || m.notification.Open() || m.completions.Open() || m.tour.Active() || m.hasTabOverlay() || m.paneGesture != nil || m.paneHydration != nil || m.paneSource != nil
 
 	if hasOverlays {
 		baseLayer := lipgloss.NewLayer(baseView)
@@ -4931,8 +5139,8 @@ func (m *appModel) composeView() tea.View {
 		if ghost := m.paneGhostLayer(); ghost != nil {
 			allLayers = append(allLayers, ghost)
 		}
-		if drag := m.tabBar.GetDragLayerInfo(m.tabWidth(), m.composerLayout().tabsTop); drag != nil && !m.dialogMgr.Open() {
-			allLayers = append(allLayers, lipgloss.NewLayer(drag.Content).X(drag.X+m.tabOrigin()).Y(drag.Y))
+		if !m.dialogMgr.Open() {
+			allLayers = m.appendTabOverlays(allLayers)
 		}
 		if m.dialogMgr.Open() {
 			for _, layer := range m.dialogMgr.GetLayerInfos() {
@@ -4966,7 +5174,7 @@ func (m *appModel) sidebarContinuationEndY() int {
 }
 
 func (m *appModel) sidebarContinuationGeometry() (sidebarRect, handle chat.PresentationRect, ok bool) {
-	if !m.layoutSettings.AlignInputWithMessages || m.leanMode || m.contentHeight <= 0 {
+	if !m.layoutSettings.AlignInputWithMessages || m.leanMode || m.contentHeight <= 0 || m.tiledPanesActive() {
 		return chat.PresentationRect{}, chat.PresentationRect{}, false
 	}
 	if m.panePresentationEnabled() {
@@ -5001,14 +5209,27 @@ func (m *appModel) sidebarContinuationAt(x, y int) bool {
 	return inPane(paneRect(sidebarRect), x, y) || inPane(paneRect(handle), x, y)
 }
 
+// Measure in local leaf coordinates so a short bottom pane cannot cover its neighbor.
+func (m *appModel) resizeCompletions() tea.Cmd {
+	top, height := 0, m.height
+	if m.tiledPanesActive() {
+		r := m.paneGeometry.Panes[m.paneFocus()]
+		top, height = r.Y, r.H
+	}
+	d := m.composerDock()
+	m.completions.SetEditorBottom(max(0, top+height-d.rows.bannerTop))
+	return m.updateCompletionsCmd(tea.WindowSizeMsg{Width: max(1, d.column.W), Height: height})
+}
+
 func (m *appModel) completionLayers() []*lipgloss.Layer {
 	layers := m.completions.GetLayers()
 	column := m.composerColumn()
-	if column.X == 0 {
-		return layers
+	y := 0
+	if m.tiledPanesActive() {
+		y = m.paneGeometry.Panes[m.paneFocus()].Y
 	}
 	for _, layer := range layers {
-		layer.X(column.X + layer.GetX())
+		layer.X(column.X + layer.GetX()).Y(y + layer.GetY())
 	}
 	return layers
 }
@@ -5191,6 +5412,7 @@ func (m *appModel) cleanupAll() {
 		if m.tabBar != nil {
 			m.tabBar.StopAnimations()
 		}
+		m.stopPaneTabBarAnimations()
 		for sessionID := range m.stashedDialogs {
 			m.discardStashedDialog(sessionID)
 		}

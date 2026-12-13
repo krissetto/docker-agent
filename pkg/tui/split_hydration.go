@@ -20,6 +20,8 @@ import (
 // result is validated on the event loop before any canonical state changes.
 type paneHydrationTransaction struct {
 	source, destination, target, persisted, focus string
+	moveTarget                                    string
+	moveIndex                                     int
 	edge                                          splitEdge
 	generation                                    uint64
 	destinationGeneration                         uint64
@@ -28,6 +30,24 @@ type paneHydrationTransaction struct {
 	bounds                                        splitRect
 	cancel                                        context.CancelFunc
 }
+
+func (m *appModel) beginPaneMoveHydration(load, source, target string, index int) tea.Cmd {
+	_, bounds, ok := m.measurePanes()
+	if !ok {
+		return nil
+	}
+	cmd := m.beginPaneHydration(load, source, target, splitRight, m.paneLayout(), bounds)
+	if m.paneHydration != nil && m.paneHydration.source == load {
+		m.paneHydration.moveTarget = target
+		m.paneHydration.moveIndex = index
+	}
+	if m.paneSource != nil && m.paneSource.replaceRoute == load {
+		m.paneSource.moveTarget = target
+		m.paneSource.moveIndex = index
+	}
+	return cmd
+}
+
 type paneHydratedMsg struct {
 	transaction *paneHydrationTransaction
 	session     *session.Session
@@ -126,16 +146,16 @@ func (m *appModel) finishPaneHydration(msg paneHydratedMsg) tea.Cmd {
 		m.createSessionComponents(tx.source, application, msg.session)
 	}
 	page, ed := m.chatPages[tx.source], m.editors[tx.source]
-	if collapsed, ok := m.pendingSidebarCollapsed[tx.source]; ok {
-		page.SetSidebarSettings(chat.SidebarSettings{Collapsed: collapsed})
-		delete(m.pendingSidebarCollapsed, tx.source)
-	}
+	m.restoreTabSidebar(tx.source)
 	// Exactly one initial hydration; subsequent split/focus operations reuse
 	// these canonical objects and never call Init/media discovery again.
 	initCmd := tea.Batch(m.initRestoredPage(tx.source, application), chat.WatchGitBranch(page), ed.Init())
 	delete(m.pendingRestores, tx.source)
-	m.capturePaneSidebarSettings()
-	m.commitPaneWorkspace(tx.next)
+	if tx.moveTarget != "" {
+		moveCmd := m.movePaneTab(tx.destination, tx.moveTarget, tx.moveIndex)
+		return tea.Batch(m.routePaneCmd(tx.source, initCmd), moveCmd)
+	}
+	m.commitPaneSplit(tx.next, tx.destination)
 	m.viewCacheValid = false
 	_, focusCmd := m.handleSwitchTab(tx.destination)
 	// The source is loaded now, so its background feed opens here rather than

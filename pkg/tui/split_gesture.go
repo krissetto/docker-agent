@@ -17,6 +17,7 @@ import (
 
 type panePointerTransaction struct {
 	source                                  string
+	sourcePane                              string
 	sourceGeneration                        uint64
 	startX, startY                          int
 	layout                                  splitLayout
@@ -27,6 +28,8 @@ type panePointerTransaction struct {
 	focusedSource                           bool
 	fromPane                                bool
 	target                                  string
+	targetPane                              string
+	insertIndex                             int
 	edge                                    splitEdge
 	preview                                 splitRect
 	divider                                 *splitDivider
@@ -44,7 +47,7 @@ type panePointerTransaction struct {
 	baseStatuses                            map[string]runtime.SessionStatus
 	baseDimInactive                         bool
 	baseInactivePaneDim                     float64
-	baseGenerations                         map[string]uint64
+	baseGenerations                         map[string]paneGenerations
 }
 
 func (m *appModel) paneOrder() []string {
@@ -81,9 +84,15 @@ func (m *appModel) cancelPaneGeometry() {
 		return
 	}
 	// Neither layout nor supervisor order changes during previews.
+	sourcePane := m.paneGesture.sourcePane
 	m.paneGesture = nil
 	if m.tabBar != nil {
 		m.tabBar.CancelPointer()
+	}
+	if sourcePane != "" {
+		if tb := m.paneTabBar(sourcePane); tb != nil && tb != m.tabBar {
+			tb.CancelPointer()
+		}
 	}
 	m.viewCacheValid = false
 }
@@ -134,12 +143,29 @@ func (m *appModel) beginPaneGesture(msg tea.MouseClickMsg) bool {
 	if m.leanMode || m.dialogMgr.Open() || msg.Button != tea.MouseLeft {
 		return false
 	}
-	shell, bounds, supported := m.measurePanes()
-	_ = shell
+	_, bounds, supported := m.measurePanes()
 	if !supported {
 		return false
 	}
-	if m.hitTestRegion(msg.Y) == regionTabBar {
+	if len(m.paneDocks) > 0 {
+		for _, id := range m.paneLayout().Sessions() {
+			d, ok := m.paneDocks[id]
+			if !ok || msg.Y < d.rows.tabsTop || msg.Y >= d.rows.editorTop || msg.X < d.tabOrigin() || msg.X >= d.tabOrigin()+d.tabWidth() {
+				continue
+			}
+			tb := m.paneTabBar(id)
+			source, hit := tb.TabBodyAt(msg.X-d.tabOrigin(), msg.Y-d.rows.tabsTop)
+			if !hit || m.supervisor == nil || m.supervisor.GetRunner(source) == nil {
+				return false
+			}
+			m.panes = m.paneLayout()
+			generation, _ := m.supervisor.RouteGeneration(source)
+			base := m.composePanes()
+			m.paneGesture = &panePointerTransaction{source: source, sourcePane: id, focusedSource: source == m.paneFocus(), sourceGeneration: generation, startX: msg.X, startY: msg.Y, ghostGrabOffset: tb.DragGrabOffset(source, msg.X-d.tabOrigin()), layout: m.panes, order: m.paneOrder(), bounds: bounds, geometry: m.panes.Compute(bounds, m.paneFocus(), paneMinWidth, paneMinHeight)}
+			m.cachePaneGestureBase(base)
+			return true
+		}
+	} else if m.hitTestRegion(msg.Y) == regionTabBar {
 		source, ok := m.tabBar.TabBodyAt(msg.X-m.tabOrigin(), msg.Y-m.composerLayout().tabsTop)
 		if !ok || m.supervisor == nil || m.supervisor.GetRunner(source) == nil {
 			return false
@@ -148,13 +174,13 @@ func (m *appModel) beginPaneGesture(msg tea.MouseClickMsg) bool {
 		m.panes = m.paneLayout()
 		generation, _ := m.supervisor.RouteGeneration(source)
 		base := m.composePanes()
-		m.paneGesture = &panePointerTransaction{source: source, focusedSource: source == m.paneFocus(), sourceGeneration: generation, startX: msg.X, startY: msg.Y, ghostGrabOffset: m.tabBar.DragGrabOffset(source, msg.X-m.tabOrigin()), layout: m.panes, order: m.paneOrder(), bounds: bounds, geometry: m.panes.Compute(bounds, m.paneFocus(), paneMinWidth, paneMinHeight)}
+		m.paneGesture = &panePointerTransaction{source: source, sourcePane: m.paneFocus(), focusedSource: source == m.paneFocus(), sourceGeneration: generation, startX: msg.X, startY: msg.Y, ghostGrabOffset: m.tabBar.DragGrabOffset(source, msg.X-m.tabOrigin()), layout: m.panes, order: m.paneOrder(), bounds: bounds, geometry: m.panes.Compute(bounds, m.paneFocus(), paneMinWidth, paneMinHeight)}
 		m.cachePaneGestureBase(base)
 		return true
 	}
 	if m.panesEnabled() && !m.paneGeometry.Compact {
 		for _, id := range m.paneLayout().Sessions() {
-			r := m.paneAreas(m.paneGeometry.Panes[id]).title
+			r := m.paneTitleRect(id)
 			if inPane(r, msg.X, msg.Y) {
 				m.panes = m.paneLayout()
 				generation, _ := m.supervisor.RouteGeneration(id)
@@ -172,6 +198,20 @@ func (m *appModel) beginPaneGesture(msg tea.MouseClickMsg) bool {
 		}
 	}
 	return false
+}
+
+func (m *appModel) paneTitleRect(id string) splitRect {
+	if shell, ok := m.paneShells[id]; ok {
+		return m.paneAreas(paneRect(shell.TranscriptArea)).title
+	}
+	return m.paneAreas(m.paneGeometry.Panes[id]).title
+}
+
+func (m *appModel) paneTitleRectFor(id string, fallback splitRect) splitRect {
+	if shell, ok := m.paneShells[id]; ok {
+		return m.paneAreas(paneRect(shell.TranscriptArea)).title
+	}
+	return m.paneAreas(fallback).title
 }
 
 func dividerPosition(d splitDivider) int {
@@ -204,16 +244,68 @@ func nearestPaneEdge(r splitRect, x, y int) (splitEdge, bool) {
 	return splitEdge(edge), d[edge] <= 0.25
 }
 
+func (m *appModel) paneDockDrop(x, y int) (string, int, splitRect, bool) {
+	g := m.paneGesture
+	if g == nil || len(m.paneDocks) == 0 {
+		return "", 0, splitRect{}, false
+	}
+	for _, id := range g.layout.Sessions() {
+		if id == g.sourcePane || (g.fromPane && id == g.source) {
+			continue
+		}
+		d, ok := m.paneDocks[id]
+		if !ok || x < d.column.X || x >= d.column.X+d.column.W || y < d.rows.bannerTop || y >= d.rows.contextBottom {
+			continue
+		}
+		tb := m.paneTabBar(id)
+		if y >= d.rows.tabsTop && y < d.rows.editorTop {
+			if tb != nil {
+				if idx, marker, hit := tb.InsertionAt(x-d.tabOrigin(), y-d.rows.tabsTop); hit {
+					return id, idx, splitRect{X: d.tabOrigin() + marker, Y: d.rows.tabsTop, W: 1, H: 1}, true
+				}
+			}
+			return id, len(m.paneGroupTabs(id)), splitRect{X: d.tabOrigin(), Y: d.rows.tabsTop, W: max(1, d.tabWidth()), H: max(1, d.rows.editorTop-d.rows.tabsTop)}, true
+		}
+		return id, len(m.paneGroupTabs(id)), splitRect{X: d.column.X, Y: d.rows.tabsTop, W: max(1, d.column.W), H: max(1, d.rows.contextBottom-d.rows.tabsTop)}, true
+	}
+	return "", 0, splitRect{}, false
+}
+
+func expandTranscriptPadding(t, fallback splitRect) splitRect {
+	if t.W <= 0 || t.H <= 0 {
+		return t
+	}
+	if t.X == fallback.X+styles.AppPadding {
+		t.X = fallback.X
+		t.W += styles.AppPadding
+	}
+	if t.X+t.W == fallback.X+fallback.W-styles.AppPadding {
+		t.W += styles.AppPadding
+	}
+	return t
+}
+
+func (m *appModel) paneTranscriptRect(id string, fallback splitRect) splitRect {
+	if shell, ok := m.paneShells[id]; ok {
+		return expandTranscriptPadding(m.paneAreas(paneRect(shell.TranscriptArea)).transcript, fallback)
+	}
+	if !m.panesEnabled() && m.paneShell.TranscriptArea.Width > 0 && m.paneShell.TranscriptArea.Height > 0 {
+		return expandTranscriptPadding(paneRect(m.paneShell.TranscriptArea), fallback)
+	}
+	return m.paneAreas(fallback).transcript
+}
+
 func (m *appModel) paneDrop(x, y int) (string, splitEdge, splitRect, bool) {
 	g := m.paneGesture
 	if g == nil || !inPane(g.bounds, x, y) {
 		return "", 0, splitRect{}, false
 	}
 	for _, id := range g.layout.Sessions() {
-		r, visible := g.geometry.Panes[id]
+		leaf, visible := g.geometry.Panes[id]
 		if !visible {
 			continue
 		}
+		r := m.paneTranscriptRect(id, leaf)
 		edge, ok := nearestPaneEdge(r, x, y)
 		if !ok {
 			continue
@@ -222,8 +314,10 @@ func (m *appModel) paneDrop(x, y int) (string, splitEdge, splitRect, bool) {
 		load := g.source
 		if g.fromPane {
 			next, ok = g.layout.Insert(g.source, id, edge)
+		} else if g.source == id && len(m.paneGroupTabs(id)) <= 1 {
+			return "", 0, splitRect{}, false
 		} else {
-			next, ok = m.workspaceSplitCandidate(g.layout, g.source, id, edge)
+			next, load, ok = m.paneSplitCandidateInOrder(g.layout, g.source, id, edge, g.order)
 		}
 		if !ok || !m.supportsPaneCandidate(next, load) {
 			return "", 0, splitRect{}, false
@@ -232,17 +326,7 @@ func (m *appModel) paneDrop(x, y int) (string, splitEdge, splitRect, bool) {
 		if geometry.Compact {
 			return "", 0, splitRect{}, false
 		}
-		preview := geometry.Panes[g.source]
-		if !g.fromPane {
-			owner := m.paneWorkspaces.byRoute[g.source]
-			for _, source := range m.paneWorkspaces.members(owner) {
-				r := geometry.Panes[source]
-				right, bottom := max(preview.X+preview.W, r.X+r.W), max(preview.Y+preview.H, r.Y+r.H)
-				preview.X, preview.Y = min(preview.X, r.X), min(preview.Y, r.Y)
-				preview.W, preview.H = right-preview.X, bottom-preview.Y
-			}
-		}
-		return id, edge, preview, true
+		return id, edge, geometry.Panes[g.source], true
 	}
 	return "", 0, splitRect{}, false
 }
@@ -257,10 +341,10 @@ func (m *appModel) movePaneGesture(msg tea.MouseMotionMsg) tea.Cmd {
 		m.cancelPaneGesture()
 		return nil
 	}
-	oldActive, oldReorder, oldTarget, oldEdge, oldPreview := g.active, g.reorder, g.target, g.edge, g.preview
+	oldActive, oldReorder, oldTarget, oldTargetPane, oldInsertIndex, oldEdge, oldPreview := g.active, g.reorder, g.target, g.targetPane, g.insertIndex, g.edge, g.preview
 	oldX, oldY, oldLabel := g.ghostX, g.ghostY, g.ghostLabel
 	defer func() {
-		if oldActive != g.active || oldReorder != g.reorder || oldTarget != g.target || oldEdge != g.edge || oldPreview != g.preview || oldX != g.ghostX || oldY != g.ghostY || oldLabel != g.ghostLabel {
+		if oldActive != g.active || oldReorder != g.reorder || oldTarget != g.target || oldTargetPane != g.targetPane || oldInsertIndex != g.insertIndex || oldEdge != g.edge || oldPreview != g.preview || oldX != g.ghostX || oldY != g.ghostY || oldLabel != g.ghostLabel {
 			m.viewCacheValid = false
 		}
 	}()
@@ -279,27 +363,30 @@ func (m *appModel) movePaneGesture(msg tea.MouseMotionMsg) tea.Cmd {
 		return nil
 	}
 	m.updatePaneGhost(msg.X, msg.Y)
-	if g.fromPane && m.hitTestRegion(msg.Y) == regionTabBar {
-		g.target, g.preview = "", splitRect{}
-		if _, marker, ok := m.tabBar.InsertionAt(msg.X-m.tabOrigin(), msg.Y-m.composerLayout().tabsTop); ok {
-			g.target = "detach"
-			g.preview = splitRect{X: marker + m.tabOrigin(), Y: m.composerLayout().tabsTop, W: 1, H: 1}
-		}
-		return nil
-	}
-	if !g.fromPane && m.hitTestRegion(msg.Y) == regionTabBar && msg.Y == g.startY {
+	sourceDock := m.paneDockFor(g.sourcePane)
+	sourceTB := m.paneTabBar(g.sourcePane)
+	if !g.fromPane && sourceTB != nil && msg.Y == g.startY &&
+		msg.Y >= sourceDock.rows.tabsTop && msg.Y < sourceDock.rows.editorTop &&
+		msg.X >= sourceDock.tabOrigin() && msg.X < sourceDock.tabOrigin()+sourceDock.tabWidth() {
 		var begin tea.Cmd
 		if !g.reorder {
-			begin = m.tabBar.ResumePointerPreview(g.source, g.ghostGrabOffset, msg.X-m.tabOrigin())
+			begin = sourceTB.ResumePointerPreview(g.source, g.ghostGrabOffset, msg.X-sourceDock.tabOrigin())
 			g.reorder = true
 		}
-		g.target, g.preview = "", splitRect{}
-		return tea.Batch(begin, m.tabBar.PreviewPointer(msg.X-m.tabOrigin()))
+		g.target, g.targetPane, g.preview = "", "", splitRect{}
+		return tea.Batch(begin, sourceTB.PreviewPointer(msg.X-sourceDock.tabOrigin()))
 	}
 	if g.reorder {
-		m.tabBar.CancelPointer()
+		if sourceTB != nil {
+			sourceTB.CancelPointer()
+		}
 		g.reorder = false
 	}
+	if targetPane, index, preview, ok := m.paneDockDrop(msg.X, msg.Y); ok {
+		g.target, g.targetPane, g.insertIndex, g.preview = targetPane, targetPane, index, preview
+		return nil
+	}
+	g.targetPane = ""
 	g.target, g.edge, g.preview, _ = m.paneDrop(msg.X, msg.Y)
 	return nil
 }
@@ -344,42 +431,41 @@ func (m *appModel) releasePaneGesture(msg tea.MouseReleaseMsg) tea.Cmd {
 		}
 		return m.commitPaneDivider(position)
 	}
+	sourceDock := m.paneDockFor(g.sourcePane)
+	sourceTB := m.paneTabBar(g.sourcePane)
 	if !g.active {
-		source, hit := m.tabBar.TabBodyAt(msg.X-m.tabOrigin(), msg.Y-m.composerLayout().tabsTop)
+		var source string
+		var hit bool
 		if g.fromPane {
-			source, hit = g.source, inPane(m.paneAreas(g.geometry.Panes[g.source]).title, msg.X, msg.Y)
-		} else {
-			source = m.workspaceTabFocus(source)
+			source, hit = g.source, inPane(m.paneTitleRectFor(g.source, g.geometry.Panes[g.source]), msg.X, msg.Y)
+		} else if sourceTB != nil {
+			source, hit = sourceTB.TabBodyAt(msg.X-sourceDock.tabOrigin(), msg.Y-sourceDock.rows.tabsTop)
 		}
 		m.cancelPaneGesture()
-		if hit && (g.fromPane || m.paneWorkspaces.byRoute[source] == m.paneWorkspaces.byRoute[g.source]) {
+		if hit {
 			_, cmd := m.handleSwitchTab(source)
 			return cmd
 		}
 		return nil
 	}
-	if g.fromPane && m.hitTestRegion(msg.Y) == regionTabBar {
-		index, _, ok := m.tabBar.InsertionAt(msg.X-m.tabOrigin(), msg.Y-m.composerLayout().tabsTop)
+	if targetPane, index, _, ok := m.paneDockDrop(msg.X, msg.Y); ok {
+		source := g.source
 		m.cancelPaneGesture()
-		if ok {
-			return m.detachPaneToWorkspace(g.source, index)
-		}
-		return nil
+		return m.movePaneTab(source, targetPane, index)
 	}
-	if g.reorder && m.hitTestRegion(msg.Y) == regionTabBar && msg.X >= m.tabOrigin() && msg.X < m.tabOrigin()+m.tabWidth() {
+	if g.reorder && sourceTB != nil &&
+		msg.Y >= sourceDock.rows.tabsTop && msg.Y < sourceDock.rows.editorTop &&
+		msg.X >= sourceDock.tabOrigin() && msg.X < sourceDock.tabOrigin()+sourceDock.tabWidth() {
 		// Capture the command before ending the root transaction. The tabbar
 		// emits precisely one reorder message and never mutates supervisor order.
-		cmd := m.tabBar.CommitPointer(msg.X - m.tabOrigin())
+		cmd := sourceTB.CommitPointer(msg.X - sourceDock.tabOrigin())
 		m.paneGesture = nil
 		return cmd
 	}
 	target, edge, _, ok := m.paneDrop(msg.X, msg.Y)
 	m.cancelPaneGesture()
 	if ok {
-		if g.fromPane {
-			return m.splitPaneInOrder(g.source, target, edge, g.order)
-		}
-		return m.tileWorkspace(g.source, target, edge)
+		return m.splitPaneInOrder(g.source, target, edge, g.order)
 	}
 	return nil
 }
@@ -456,12 +542,20 @@ func (m *appModel) updatePaneGhost(x, y int) {
 	if g == nil || !g.active || g.source == "" {
 		return
 	}
-	g.ghostLabel = m.tabBar.DragTabView(g.source)
+	sourceDock := m.paneDockFor(g.sourcePane)
+	sourceTB := m.paneTabBar(g.sourcePane)
+	if sourceTB != nil {
+		g.ghostLabel = sourceTB.DragTabView(g.source)
+	}
 	if g.fromPane {
 		g.ghostLabel = m.paneTitle(g.source, min(g.geometry.Panes[g.source].W, m.tabWidth()))
 	}
-	width := min(m.tabWidth(), ansi.StringWidth(g.ghostLabel))
-	g.ghostX = m.tabOrigin() + max(0, min(x-m.tabOrigin()-g.ghostGrabOffset, m.tabWidth()-width))
+	width := min(max(1, sourceDock.tabWidth()), ansi.StringWidth(g.ghostLabel))
+	if m.panesEnabled() {
+		g.ghostX = max(0, min(x-g.ghostGrabOffset, m.width-width))
+	} else {
+		g.ghostX = sourceDock.tabOrigin() + max(0, min(x-sourceDock.tabOrigin()-g.ghostGrabOffset, sourceDock.tabWidth()-width))
+	}
 	g.ghostY = max(0, min(y, m.height-1))
 }
 
@@ -470,7 +564,11 @@ func (m *appModel) paneGhostLayer() *lipgloss.Layer {
 	if g == nil || !g.active || g.reorder || g.divider != nil || g.ghostLabel == "" || m.dialogMgr.Open() || m.width <= 0 || m.height <= 0 {
 		return nil
 	}
-	return lipgloss.NewLayer(ansi.Truncate(g.ghostLabel, m.tabWidth(), "")).X(g.ghostX).Y(g.ghostY)
+	maxWidth := m.width
+	if !m.panesEnabled() {
+		maxWidth = m.tabWidth()
+	}
+	return lipgloss.NewLayer(ansi.Truncate(g.ghostLabel, maxWidth, "")).X(g.ghostX).Y(g.ghostY)
 }
 
 func (m *appModel) paneGestureBaseValid() bool {
@@ -479,7 +577,7 @@ func (m *appModel) paneGestureBaseValid() bool {
 		return false
 	}
 	for id := range m.paneGeometry.Panes {
-		if g.baseGenerations[id] != chatVisualGeneration(m.chatPages[id]) {
+		if g.baseGenerations[id] != m.paneGenerations(id) {
 			return false
 		}
 	}
@@ -501,9 +599,9 @@ func (m *appModel) cachePaneGestureBase(view string) {
 	} else {
 		g.baseStatuses = m.visiblePaneStatuses()
 	}
-	g.baseGenerations = make(map[string]uint64, len(m.paneGeometry.Panes))
+	g.baseGenerations = make(map[string]paneGenerations, len(m.paneGeometry.Panes))
 	for id := range m.paneGeometry.Panes {
-		g.baseGenerations[id] = chatVisualGeneration(m.chatPages[id])
+		g.baseGenerations[id] = m.paneGenerations(id)
 	}
 }
 

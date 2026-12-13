@@ -8,6 +8,7 @@ import (
 	"github.com/docker/docker-agent/pkg/app"
 	"github.com/docker/docker-agent/pkg/runtime"
 	"github.com/docker/docker-agent/pkg/session"
+	"github.com/docker/docker-agent/pkg/tui/page/chat"
 	"github.com/docker/docker-agent/pkg/tui/service/supervisor"
 	"github.com/docker/docker-agent/pkg/tui/service/tuistate"
 	"github.com/docker/docker-agent/pkg/userconfig"
@@ -49,10 +50,14 @@ func (m *appModel) persistFreshTab(ctx context.Context, sessionID, workingDir st
 		slog.WarnContext(ctx, "Failed to set active tab", "error", err)
 	}
 	if err := m.tuiStore.SetPaneWorkspaceState(ctx, tuistate.PaneWorkspaceState{
-		Version: 1, ActiveAnchorSessionID: sessionID,
+		Version: tuistate.PaneWorkspaceStateVersion, ActiveAnchorSessionID: sessionID,
 		Workspaces: []tuistate.PaneWorkspace{{
 			AnchorSessionID: sessionID, FocusSessionID: sessionID,
 			Layout: &tuistate.PaneLayoutNode{SessionID: sessionID},
+			Groups: []tuistate.PaneTabGroup{{
+				Tabs:              []string{sessionID},
+				SelectedSessionID: sessionID,
+			}},
 		}},
 	}); err != nil {
 		slog.WarnContext(ctx, "Failed to reset pane workspace state", "error", err)
@@ -193,8 +198,8 @@ func (m *appModel) restoreTabs(
 			}
 			restoredCount++
 			restoredFirst = true
-			if saved.SidebarCollapsed {
-				m.pendingSidebarCollapsed[runtimeID] = true
+			if saved.SidebarCollapsed || saved.SidebarWidth > 0 {
+				m.pendingSidebars[runtimeID] = chat.SidebarSettings{Collapsed: saved.SidebarCollapsed, PreferredWidth: saved.SidebarWidth}
 			}
 			if saved.SessionID == savedActiveID {
 				m.pendingActiveTab = runtimeID
@@ -239,8 +244,8 @@ func (m *appModel) restoreTabs(
 		if saved.SessionID != initial.ID {
 			m.pendingRestores[runtimeID] = saved.SessionID
 		}
-		if saved.SidebarCollapsed {
-			m.pendingSidebarCollapsed[runtimeID] = true
+		if saved.SidebarCollapsed || saved.SidebarWidth > 0 {
+			m.pendingSidebars[runtimeID] = chat.SidebarSettings{Collapsed: saved.SidebarCollapsed, PreferredWidth: saved.SidebarWidth}
 		}
 
 		// If this was the active tab, queue a switch on Init().
@@ -268,7 +273,7 @@ func (m *appModel) restoreTabs(
 
 func savedSplitTabs(ctx context.Context, store *tuistate.Store) map[string]bool {
 	state, err := store.GetPaneWorkspaceState(ctx)
-	if err != nil || state.Version > 1 {
+	if err != nil || state.Version > tuistate.PaneWorkspaceStateVersion {
 		return nil
 	}
 	tabs := make(map[string]bool)
@@ -286,7 +291,9 @@ func savedSplitTabs(ctx context.Context, store *tuistate.Store) map[string]bool 
 			collect(node.Second)
 		}
 		collect(workspace.Layout)
-		collect(workspace.RestoreLayout)
+		if state.Version <= 1 {
+			collect(workspace.RestoreLayout)
+		}
 		if len(members) > 1 {
 			for id := range members {
 				tabs[id] = true
@@ -374,7 +381,7 @@ func (m *appModel) persistFallbackTab() {
 		// Typing into a failed placeholder starts a new conversation, not a
 		// replacement for the saved identity that could not be loaded.
 		delete(m.pendingRestores, focus)
-		delete(m.pendingSidebarCollapsed, focus)
+		delete(m.pendingSidebars, focus)
 		m.fallbackTab = focus
 	}
 	if m.fallbackTab == "" || m.fallbackTab != focus {

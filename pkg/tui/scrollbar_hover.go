@@ -52,7 +52,7 @@ func (m *appModel) syncScrollbarPointer(msg tea.Msg) {
 	if occluded || m.reviewOwnsPointer(x, y) || m.isDragging || m.paneGesture != nil {
 		chatX, chatY = -1, -1
 	}
-	updatePage := func(page chat.Page) {
+	updatePage := func(id string, page chat.Page) {
 		owner, ok := page.(scrollbarPointerOwner)
 		if !ok {
 			return
@@ -61,15 +61,19 @@ func (m *appModel) syncScrollbarPointer(msg tea.Msg) {
 		if visibility, ok := page.(interface{ SetScrollbarsActive(active bool) }); ok {
 			visibility.SetScrollbarsActive(!occluded && (m.reviewSurface() == nil || m.reviewDocked()))
 		}
-		owner.SetScrollbarPointer(chatX, chatY)
+		px, py := chatX, chatY
+		if m.messagesScrollbar != nil && m.messagesScrollbar.sessionID != id {
+			px, py = -1, -1
+		}
+		owner.SetScrollbarPointer(px, py)
 		if before != page.VisualGeneration() || sidebarBefore != sidebarVisualGeneration(page) {
 			m.viewCacheValid = false
 		}
 	}
-	updatePage(m.chatPage)
+	updatePage(m.paneFocus(), m.chatPage)
 	for _, id := range m.panes.Sessions() {
 		if id != m.paneFocus() && m.paneVisible(id) {
-			updatePage(m.chatPages[id])
+			updatePage(id, m.chatPages[id])
 		}
 	}
 	if occluded {

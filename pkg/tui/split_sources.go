@@ -23,6 +23,8 @@ type paneSourceTransaction struct {
 	application               *app.App
 	sessionID, target, focus  string
 	replaceRoute, destination string
+	moveTarget                string
+	moveIndex                 int
 	edge                      splitEdge
 	original, next            splitLayout
 	order                     []string
@@ -189,15 +191,18 @@ func (m *appModel) adoptPaneSource() tea.Cmd {
 	if tx.replaceRoute != "" {
 		delete(m.pendingRestores, id)
 	}
-	m.capturePaneSidebarSettings()
-	m.commitPaneWorkspace(tx.next)
-	m.paneSource = nil
-	tx.cancel()
-	tx.prepared.Abort()
 	destination := id
 	if tx.destination != "" {
 		destination = tx.destination
 	}
+	m.paneSource = nil
+	tx.cancel()
+	tx.prepared.Abort()
+	if tx.moveTarget != "" {
+		moveCmd := m.movePaneTab(destination, tx.moveTarget, tx.moveIndex)
+		return tea.Batch(initCmd, moveCmd)
+	}
+	m.commitPaneSplit(tx.next, destination)
 	_, focus := m.handleSwitchTab(destination)
 	// An adopted view is loaded now; its background feed opens here too.
 	return tea.Batch(initCmd, focus)

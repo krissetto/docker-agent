@@ -31,14 +31,14 @@ func TestActiveNestedSelfEdgePreservesUnrelatedRatioAndUniqueLeaves(t *testing.T
 	root := splitTestRoot(t)
 	root.splitPane("second", "profile", splitRight)
 	before := root.panes.root
-	next, load, ok := root.paneSplitCandidate(root.panes, "second", "second", splitBottom)
+	next, load, ok := root.paneSplitCandidate(root.panes, "profile", "profile", splitBottom)
 	require.True(t, ok)
 	require.Equal(t, "third", load)
 	require.Equal(t, math.Float64bits(before.ratio), math.Float64bits(next.root.ratio), "unrelated ratio remains bit-for-bit identical")
-	require.Equal(t, "profile", next.root.first.session)
+	require.Equal(t, "second", next.root.second.session)
 	require.Equal(t, []string{"profile", "second"}, root.panes.Sessions())
-	root.splitPane("second", "second", splitBottom)
-	require.Equal(t, []string{"profile", "third", "second"}, root.panes.Sessions())
+	root.splitPane("profile", "profile", splitBottom)
+	require.Equal(t, []string{"third", "profile", "second"}, root.panes.Sessions())
 	unchanged := root.panes.root
 	_, _, ok = root.paneSplitCandidate(root.panes, "second", "second", splitLeft)
 	require.False(t, ok, "all visible: self-edge cannot duplicate or displace")

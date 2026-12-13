@@ -56,8 +56,8 @@ func TestHiddenFooterShortcutsStillDispatch(t *testing.T) {
 	}{
 		{'t', messages.SpawnSessionMsg{}},
 		{'w', messages.CloseTabMsg{SessionID: layoutTabs()[0].SessionID}},
-		{'p', messages.SwitchTabMsg{Workspace: true, SessionID: layoutTabs()[1].SessionID}},
-		{'n', messages.SwitchTabMsg{Workspace: true, SessionID: layoutTabs()[1].SessionID}},
+		{'p', messages.SwitchTabMsg{SessionID: layoutTabs()[1].SessionID}},
+		{'n', messages.SwitchTabMsg{SessionID: layoutTabs()[1].SessionID}},
 		{'y', messages.ToggleYoloMsg{}},
 		{'o', messages.ToggleHideToolResultsMsg{}},
 	}

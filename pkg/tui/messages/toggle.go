@@ -13,9 +13,8 @@ type (
 	// ToggleHideToolResultsMsg toggles hiding of tool results.
 	ToggleHideToolResultsMsg struct{}
 
-	// ToggleSidebarMsg toggles sidebar visibility.
-	// The top-level model also handles this to persist the collapsed state.
-	ToggleSidebarMsg struct{}
+	// SidebarSettingsChangedMsg persists the owning page after a toggle or resize.
+	SidebarSettingsChangedMsg struct{}
 
 	// SessionToggleChangedMsg is sent after any session toggle (YOLO, split diff, etc.)
 	// changes so that components like the sidebar can invalidate their caches.

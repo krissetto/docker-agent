@@ -255,3 +255,53 @@ func TestPaneWorkspaceStateRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, want, got)
 }
+
+func TestPaneWorkspaceStateV2RoundTripAndV1Read(t *testing.T) {
+	t.Parallel()
+	store := newTestStore(t)
+	ctx := t.Context()
+
+	// V1 state without groups reads cleanly.
+	v1 := PaneWorkspaceState{
+		Version:               1,
+		ActiveAnchorSessionID: "a",
+		Workspaces: []PaneWorkspace{{
+			AnchorSessionID: "a",
+			FocusSessionID:  "b",
+			Layout: &PaneLayoutNode{
+				Axis:   0,
+				Ratio:  0.5,
+				First:  &PaneLayoutNode{SessionID: "a"},
+				Second: &PaneLayoutNode{SessionID: "b"},
+			},
+		}},
+	}
+	require.NoError(t, store.SetPaneWorkspaceState(ctx, v1))
+	gotV1, err := store.GetPaneWorkspaceState(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, v1, gotV1)
+
+	// V2 state with ordered tab groups round-trips cleanly and defaults Version to 2 when unset.
+	v2 := PaneWorkspaceState{
+		ActiveAnchorSessionID: "a",
+		Workspaces: []PaneWorkspace{{
+			AnchorSessionID: "a",
+			FocusSessionID:  "c",
+			Layout: &PaneLayoutNode{
+				Axis:   0,
+				Ratio:  0.6,
+				First:  &PaneLayoutNode{SessionID: "a"},
+				Second: &PaneLayoutNode{SessionID: "c"},
+			},
+			Groups: []PaneTabGroup{
+				{Tabs: []string{"a", "b"}, SelectedSessionID: "a"},
+				{Tabs: []string{"c", "d"}, SelectedSessionID: "c"},
+			},
+		}},
+	}
+	require.NoError(t, store.SetPaneWorkspaceState(ctx, v2))
+	gotV2, err := store.GetPaneWorkspaceState(ctx)
+	require.NoError(t, err)
+	v2.Version = PaneWorkspaceStateVersion
+	assert.Equal(t, v2, gotV2)
+}

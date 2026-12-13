@@ -83,7 +83,7 @@ func TestPaneActivityCardTicksMatchCompleteFreshView(t *testing.T) {
 				isCardOnly := animation.Card.FrameIndexAt(beforeTime) != animation.Card.FrameIndexAt(afterTime) && animation.Chat.FrameIndexAt(beforeTime) == animation.Chat.FrameIndexAt(afterTime)
 				if isCardOnly {
 					cardOnly++
-					require.Equal(t, single, root.viewCacheValid, "only a painted split header invalidates Card-only ticks")
+					require.False(t, root.viewCacheValid, "the running session has a painted tab indicator even in single-pane mode")
 				}
 				cached := root.View()
 				root.viewCacheValid = false
@@ -92,11 +92,7 @@ func TestPaneActivityCardTicksMatchCompleteFreshView(t *testing.T) {
 				fresh := root.View()
 				require.Equal(t, fresh, cached, "complete tea.View includes cursor, colors, and terminal metadata")
 				if isCardOnly {
-					if single {
-						require.Equal(t, before, cached)
-					} else {
-						require.NotEqual(t, before.Content, cached.Content)
-					}
+					require.NotEqual(t, before.Content, cached.Content)
 				}
 			}
 			require.Positive(t, cardOnly)

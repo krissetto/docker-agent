@@ -67,8 +67,9 @@ type ReturnToPreviousSessionMsg struct{}
 
 // ReorderTabMsg requests moving a tab from one position to another.
 type ReorderTabMsg struct {
-	FromIdx int
-	ToIdx   int
+	SessionID string // Source tab in a pane-local strip; focus may have changed before delivery.
+	FromIdx   int
+	ToIdx     int
 }
 
 // TabActivity is the presentation-only activity projected from the canonical

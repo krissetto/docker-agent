@@ -306,7 +306,7 @@ func TestSidebarGripDragPinsVisibleUntilRelease(t *testing.T) {
 	t.Parallel()
 	p, ar := newGripTestPage(t, msgtypes.SidebarRight)
 	handleX := gripHandleX(p)
-	startWidth := p.presentationSidebarSettings().PreferredWidth
+	startWidth := p.GetSidebarSettings().PreferredWidth
 	p.handleMouseMotion(tea.MouseMotionMsg{X: handleX, Y: 5})
 	settleGrip(t, p, ar)
 
@@ -321,7 +321,7 @@ func TestSidebarGripDragPinsVisibleUntilRelease(t *testing.T) {
 
 	// Drag far off the original column: the sidebar resizes and the grip stays.
 	p.handleMouseMotion(tea.MouseMotionMsg{X: handleX - 10, Y: 5, Button: tea.MouseLeft})
-	assert.NotEqual(t, startWidth, p.presentationSidebarSettings().PreferredWidth, "drag resizing is preserved")
+	assert.NotEqual(t, startWidth, p.GetSidebarSettings().PreferredWidth, "drag resizing is preserved")
 	assert.InDelta(t, 1, p.sidebarGrip.reveal.Visibility(), 0)
 	assert.False(t, p.sidebarGrip.reveal.Animating())
 	assert.Equal(t, gripDimMessages, p.sidebarGrip.dimmed)

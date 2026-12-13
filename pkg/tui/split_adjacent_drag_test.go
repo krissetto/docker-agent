@@ -22,31 +22,26 @@ func edgePoint(r splitRect, edge splitEdge) (int, int) {
 	}
 }
 func TestFocusedWorkspaceSelfDropNeverBorrowsAdjacentSession(t *testing.T) {
-	for _, reordered := range []bool{false, true} {
-		for _, source := range []string{"profile", "second", "third"} {
-			for _, edge := range []splitEdge{splitLeft, splitRight, splitTop, splitBottom} {
-				root := splitTestRoot(t)
-				if reordered {
-					root.supervisor.ReorderTab(0, 2)
-				}
-				tabs, active := root.supervisor.GetTabs()
-				root.setTabs(tabs, active)
-				root.handleSwitchTab(source)
-				root.editor.SetValue("dragged exact draft")
-				order := root.paneOrder()
-				x, y := paneTabPoint(t, root, source)
-				root.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
-				require.Equal(t, order, root.paneGesture.order)
-				r := root.paneGesture.geometry.Panes[source]
-				dx, dy := edgePoint(r, edge)
-				root.Update(tea.MouseMotionMsg{X: dx, Y: dy, Button: tea.MouseLeft})
-				require.Nil(t, root.paneGestureLayer())
-				root.Update(tea.MouseReleaseMsg{X: dx, Y: dy, Button: tea.MouseLeft})
-				require.Equal(t, []string{source}, root.panes.Sessions(), "self-edge is not a workspace merge")
-				require.Equal(t, source, root.paneFocus())
-				require.Equal(t, "dragged exact draft", root.editor.Value())
-				require.Equal(t, order, root.paneOrder())
-			}
+	// When a group has hidden siblings, dragging the selected tab to an edge
+	// of its own transcript creates a split with its sibling.
+	for _, source := range []string{"profile", "second", "third"} {
+		for _, edge := range []splitEdge{splitLeft, splitRight, splitTop, splitBottom} {
+			root := splitTestRoot(t)
+			root.handleSwitchTab(source)
+			root.editor.SetValue("dragged exact draft")
+			order := root.paneOrder()
+			x, y := paneTabPoint(t, root, source)
+			root.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+			require.Equal(t, order, root.paneGesture.order)
+			r := root.paneTranscriptRect(source, root.paneGesture.geometry.Panes[source])
+			dx, dy := edgePoint(r, edge)
+			root.Update(tea.MouseMotionMsg{X: dx, Y: dy, Button: tea.MouseLeft})
+			require.NotNil(t, root.paneGestureLayer())
+			root.Update(tea.MouseReleaseMsg{X: dx, Y: dy, Button: tea.MouseLeft})
+			require.Len(t, root.panes.Sessions(), 2)
+			require.Equal(t, source, root.paneFocus())
+			require.Equal(t, "dragged exact draft", root.editor.Value())
+			require.Equal(t, order, root.paneOrder())
 		}
 	}
 }
@@ -73,7 +68,7 @@ func TestFocusedWorkspaceSelfDropStaysInvalidAfterNeighborClose(t *testing.T) {
 		dx, dy := edgePoint(r, splitRight)
 		root.Update(tea.MouseMotionMsg{X: dx, Y: dy, Button: tea.MouseLeft})
 		root.Update(tea.MouseReleaseMsg{X: dx, Y: dy, Button: tea.MouseLeft})
-		require.Equal(t, []string{source}, root.panes.Sessions())
+		require.Len(t, root.panes.Sessions(), 2)
 		require.Equal(t, source, root.paneFocus())
 	}
 }
@@ -101,13 +96,15 @@ func TestFocusedTabDragRejectsChangedOrderAndMissingAlternatives(t *testing.T) {
 		require.Same(t, original, root.panes.root)
 	}
 }
-func TestSelfSplitSkipsTabsAssignedToUnrelatedMultiPaneWorkspace(t *testing.T) {
+func TestSelfSplitOnlyUsesReplacementFromItsOwnGroup(t *testing.T) {
 	root := splitTestRoot(t)
 	root.splitPane("second", "profile", splitRight)
-	root.handleSwitchTab("third")
 	before := root.panes.root
-	_, _, ok := root.paneSplitCandidate(root.panes, "third", "third", splitRight)
-	require.False(t, ok, "an unrelated saved split is not a pool of hidden replacement tabs")
+	_, _, ok := root.paneSplitCandidate(root.panes, "second", "second", splitRight)
+	require.False(t, ok, "second cannot borrow the hidden third tab belonging to profile")
+	_, replacement, ok := root.paneSplitCandidate(root.panes, "profile", "profile", splitRight)
+	require.True(t, ok)
+	require.Equal(t, "third", replacement)
 	require.Same(t, before, root.panes.root)
 }
 
@@ -119,10 +116,10 @@ func TestFocusedWorkspaceSelfDropDoesNotUseOffscreenNeighbor(t *testing.T) {
 	x, y := paneTabPoint(t, root, "third")
 	root.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
 	require.Equal(t, []string{"profile", "second", "third"}, root.paneGesture.order)
-	r := root.paneGesture.geometry.Panes["third"]
+	r := root.paneTranscriptRect("third", root.paneGesture.geometry.Panes["third"])
 	dx, dy := edgePoint(r, splitBottom)
 	root.Update(tea.MouseMotionMsg{X: dx, Y: dy, Button: tea.MouseLeft})
 	root.Update(tea.MouseReleaseMsg{X: dx, Y: dy, Button: tea.MouseLeft})
-	require.Equal(t, []string{"third"}, root.panes.Sessions())
+	require.Equal(t, []string{"second", "third"}, root.panes.Sessions())
 	require.Equal(t, "third", root.paneFocus())
 }

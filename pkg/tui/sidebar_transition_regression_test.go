@@ -263,7 +263,7 @@ func TestRootSidebarHoverIdleSplitTranscriptCounters(t *testing.T) {
 	d := sidebarTransitionRoot(t)
 	root := d.root
 	d.pending = append(d.pending, collectMsgs(root.splitPane("second", "profile", splitRight))...)
-	d.update(tea.WindowSizeMsg{Width: 160, Height: 48})
+	d.update(tea.WindowSizeMsg{Width: 280, Height: 48})
 	d.settle(t)
 	root.View()
 	stats := sidebarTransitionStats(root)

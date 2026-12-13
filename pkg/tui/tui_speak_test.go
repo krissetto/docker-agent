@@ -54,16 +54,16 @@ func newSpeakTestModel(tb testing.TB, ft *fakeTranscriber) *appModel {
 	ed := &mockEditor{}
 
 	return &appModel{
-		ctx:                     tb.Context,
-		chatPages:               map[string]chat.Page{"test": page},
-		sessionStates:           map[string]*service.SessionState{},
-		editors:                 map[string]editor.Editor{"test": ed},
-		pendingRestores:         map[string]string{},
-		pendingSidebarCollapsed: map[string]bool{},
-		chatPage:                page,
-		editor:                  ed,
-		transcriber:             ft,
-		dialogMgr:               dialog.New(animation.NewRuntime()),
+		ctx:             tb.Context,
+		chatPages:       map[string]chat.Page{"test": page},
+		sessionStates:   map[string]*service.SessionState{},
+		editors:         map[string]editor.Editor{"test": ed},
+		pendingRestores: map[string]string{},
+		pendingSidebars: map[string]chat.SidebarSettings{},
+		chatPage:        page,
+		editor:          ed,
+		transcriber:     ft,
+		dialogMgr:       dialog.New(animation.NewRuntime()),
 	}
 }
 

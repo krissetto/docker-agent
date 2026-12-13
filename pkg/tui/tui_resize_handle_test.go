@@ -182,14 +182,14 @@ func TestComposerDefaultEqualsReachableDragMinimumAndNoMoveIsStable(t *testing.T
 		root.resizeAll()
 		initial := root.editorHeight
 		require.Equal(t, 1, initial, "keep the compact default; fix geometry instead of inflating it")
-		x, y := tabFrameOrigin()+3, root.contentHeight
+		x, y := root.composerColumn().X+3, root.composerLayout().separatorTop
 		root.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
 		root.Update(tea.MouseMotionMsg{X: x, Y: y, Button: tea.MouseLeft})
 		require.Equal(t, initial, root.editorHeight)
 		root.Update(tea.MouseReleaseMsg{X: x, Y: y, Button: tea.MouseLeft})
 		require.Equal(t, initial, root.editorHeight, "no-move pickup/release does not resize")
-		root.Update(tea.MouseClickMsg{X: x, Y: root.contentHeight, Button: tea.MouseLeft})
-		root.Update(tea.MouseMotionMsg{X: x, Y: root.contentHeight - 5, Button: tea.MouseLeft})
+		root.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+		root.Update(tea.MouseMotionMsg{X: x, Y: y - 5, Button: tea.MouseLeft})
 		require.Greater(t, root.editorHeight, initial)
 		root.Update(tea.MouseMotionMsg{X: x, Y: root.height - 1, Button: tea.MouseLeft})
 		require.Equal(t, initial, root.editorHeight, "manual minimum is the real one-row textarea default")

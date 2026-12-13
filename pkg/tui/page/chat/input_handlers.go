@@ -76,9 +76,9 @@ func (p *chatPage) handleKeyPress(msg tea.KeyPressMsg) (layout.Model, tea.Cmd) {
 		return p, cmd
 
 	case key.Matches(msg, p.keyMap.ToggleSidebar):
-		p.togglePresentationSidebar()
+		p.sidebar.ToggleCollapsed()
 		cmd := p.SetSize(p.width, p.height)
-		return p, tea.Batch(cmd, core.CmdHandler(msgtypes.ToggleSidebarMsg{}))
+		return p, tea.Batch(cmd, core.CmdHandler(msgtypes.SidebarSettingsChangedMsg{}))
 	}
 
 	// Route keys to messages (for scrolling, etc.)
@@ -139,9 +139,9 @@ func (p *chatPage) handleMouseClick(msg tea.MouseClickMsg) (layout.Model, tea.Cm
 	switch target {
 	case TargetSidebarToggle:
 		if msg.Button == tea.MouseLeft {
-			p.togglePresentationSidebar()
+			p.sidebar.ToggleCollapsed()
 			cmd := p.SetSize(p.width, p.height)
-			return p, tea.Batch(cmd, core.CmdHandler(msgtypes.ToggleSidebarMsg{}))
+			return p, tea.Batch(cmd, core.CmdHandler(msgtypes.SidebarSettingsChangedMsg{}))
 		}
 
 	case TargetSidebarResizeHandle:
@@ -149,7 +149,7 @@ func (p *chatPage) handleMouseClick(msg tea.MouseClickMsg) (layout.Model, tea.Cm
 			p.isDraggingSidebar = true
 			p.setSidebarGripDragging(true)
 			p.sidebarDragStartX = msg.X
-			p.sidebarDragStartWidth = p.presentationSidebarSettings().PreferredWidth
+			p.sidebarDragStartWidth = p.GetSidebarSettings().PreferredWidth
 			p.sidebarDragMoved = false
 			return p, nil
 		}
@@ -399,7 +399,7 @@ func (p *chatPage) handleMouseRelease(msg tea.MouseReleaseMsg) (layout.Model, te
 		p.setSidebarGripDragging(false)
 		gripEdge := p.sidebarGripAt(msg.X, msg.Y)
 		p.setSidebarGripHover(gripEdge, gripEdge && p.sidebarGripHandleAt(msg.X, msg.Y))
-		return p, cmd
+		return p, tea.Batch(cmd, core.CmdHandler(msgtypes.SidebarSettingsChangedMsg{}))
 	}
 
 	var cmds []tea.Cmd
@@ -466,7 +466,7 @@ func (p *chatPage) wheelTarget(x, y int) wheelTarget {
 		return wheelTargetNone
 	}
 	sl := p.computeSidebarLayout()
-	if sl.mode == sidebarVertical && !p.presentationSidebarSettings().Collapsed {
+	if sl.mode == sidebarVertical && !p.GetSidebarSettings().Collapsed {
 		adjustedX := x - styles.AppPadding
 		if sl.isInSidebar(adjustedX) {
 			return wheelTargetSidebar
@@ -479,6 +479,9 @@ func (p *chatPage) wheelTarget(x, y int) wheelTarget {
 // handleSidebarResize adjusts sidebar width based on drag position.
 func (p *chatPage) handleSidebarResize(x int) tea.Cmd {
 	innerWidth := p.width - appPaddingHorizontal
+	if g := p.splitPresentation; g != nil && g.Shell.SidebarHandle.Height > 1 {
+		innerWidth = g.Shell.Sidebar.Width + g.Shell.SidebarHandle.Width + g.Shell.TranscriptArea.Width
+	}
 	delta := p.sidebarDragStartX - x
 	// A left-side sidebar grows when the handle is dragged right.
 	if p.layoutSettings.SidebarPosition == msgtypes.SidebarLeft {
@@ -486,15 +489,13 @@ func (p *chatPage) handleSidebarResize(x int) tea.Cmd {
 	}
 	newWidth := p.sidebarDragStartWidth + delta
 
-	settings := p.presentationSidebarSettings()
-	// Auto-collapse if dragged below minimum, preserving saved preferences
-	// when the shell owns a split-layout override.
+	settings := p.GetSidebarSettings()
 	if newWidth < sidebar.MinWidth {
 		if !settings.Collapsed {
 			settings.PreferredWidth = 0
 			settings.Collapsed = true
-			p.setPresentationSidebarSettings(settings)
-			return tea.Batch(p.SetSize(p.width, p.height), core.CmdHandler(msgtypes.ToggleSidebarMsg{}))
+			p.SetSidebarSettings(settings)
+			return tea.Batch(p.SetSize(p.width, p.height), core.CmdHandler(msgtypes.SidebarSettingsChangedMsg{}))
 		}
 		return nil
 	}
@@ -502,13 +503,13 @@ func (p *chatPage) handleSidebarResize(x int) tea.Cmd {
 	var cmds []tea.Cmd
 	if settings.Collapsed {
 		settings.Collapsed = false
-		cmds = append(cmds, core.CmdHandler(msgtypes.ToggleSidebarMsg{}))
+		cmds = append(cmds, core.CmdHandler(msgtypes.SidebarSettingsChangedMsg{}))
 	}
 	newWidth = p.sidebar.ClampWidth(newWidth, innerWidth)
-	changed := settings != p.presentationSidebarSettings() || newWidth != settings.PreferredWidth
+	changed := settings != p.GetSidebarSettings() || newWidth != settings.PreferredWidth
 	settings.PreferredWidth = newWidth
 	if changed {
-		p.setPresentationSidebarSettings(settings)
+		p.SetSidebarSettings(settings)
 		cmds = append(cmds, p.SetSize(p.width, p.height))
 	}
 	return tea.Batch(cmds...)

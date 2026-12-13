@@ -253,22 +253,22 @@ func newTestModel(tb testing.TB) (*appModel, *mockEditor) {
 	ar := animation.NewRuntime()
 
 	m := &appModel{
-		ar:                      ar,
-		tabBar:                  tabbar.New(ar, 0),
-		ctx:                     tb.Context,
-		chatPages:               map[string]chat.Page{"test": page},
-		sessionStates:           map[string]*service.SessionState{},
-		editors:                 map[string]editor.Editor{"test": ed},
-		pendingRestores:         map[string]string{},
-		pendingSidebarCollapsed: map[string]bool{},
-		stashedDialogs:          map[string]stashedDialog{},
-		chatPage:                page,
-		editor:                  ed,
-		transcriber:             &fakeTranscriber{},
-		notification:            notification.New(),
-		dialogMgr:               dialog.New(ar),
-		completions:             completion.New(),
-		tour:                    tour.New(),
+		ar:              ar,
+		tabBar:          tabbar.New(ar, 0),
+		ctx:             tb.Context,
+		chatPages:       map[string]chat.Page{"test": page},
+		sessionStates:   map[string]*service.SessionState{},
+		editors:         map[string]editor.Editor{"test": ed},
+		pendingRestores: map[string]string{},
+		pendingSidebars: map[string]chat.SidebarSettings{},
+		stashedDialogs:  map[string]stashedDialog{},
+		chatPage:        page,
+		editor:          ed,
+		transcriber:     &fakeTranscriber{},
+		notification:    notification.New(),
+		dialogMgr:       dialog.New(ar),
+		completions:     completion.New(),
+		tour:            tour.New(),
 	}
 	return m, ed
 }

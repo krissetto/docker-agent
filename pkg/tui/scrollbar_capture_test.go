@@ -20,7 +20,6 @@ import (
 type scrollbarCapturePage struct {
 	chat.Page
 	chat.SplitPresentation
-	chat.SplitSidebarPresentation
 	chat.PresentationVisibility
 	chat.PresentationSelection
 	messagesScrollbarOwner
@@ -66,8 +65,8 @@ func scrollbarCaptureRoot(t *testing.T, lean, split bool) (*appModel, *scrollbar
 	require.True(t, ok)
 	spy := &scrollbarCapturePage{
 		Page: page, SplitPresentation: page.(chat.SplitPresentation), messagesScrollbarOwner: owner,
-		SplitSidebarPresentation: page.(chat.SplitSidebarPresentation), PresentationVisibility: page.(chat.PresentationVisibility),
-		PresentationSelection: page.(chat.PresentationSelection),
+		PresentationVisibility: page.(chat.PresentationVisibility),
+		PresentationSelection:  page.(chat.PresentationSelection),
 	}
 	root.chatPage, root.chatPages[root.paneFocus()] = spy, spy
 	root.editor.SetValue("UNCHANGED DRAFT")
@@ -81,7 +80,9 @@ func scrollbarCaptureRoot(t *testing.T, lean, split bool) (*appModel, *scrollbar
 func startRootScrollbarCapture(t *testing.T, root *appModel, page *scrollbarCapturePage) (int, int) {
 	t.Helper()
 	geometry := page.MeasureSplitShell(root.width, root.contentHeight).TranscriptArea
-	if root.panePresentationEnabled() {
+	if shell, ok := root.paneShells[root.paneFocus()]; ok {
+		geometry = presentationRect(root.paneAreas(paneRect(shell.TranscriptArea)).transcript)
+	} else if root.panePresentationEnabled() {
 		r := root.paneGeometry.Panes[root.paneFocus()]
 		geometry = presentationRect(root.paneAreas(r).transcript)
 	}
@@ -255,8 +256,8 @@ func TestRootMessagesScrollbarCaptureStartsOnUnfocusedPane(t *testing.T) {
 	page := root.chatPages["second"]
 	second := &scrollbarCapturePage{
 		Page: page, SplitPresentation: page.(chat.SplitPresentation), messagesScrollbarOwner: page.(messagesScrollbarOwner),
-		SplitSidebarPresentation: page.(chat.SplitSidebarPresentation), PresentationVisibility: page.(chat.PresentationVisibility),
-		PresentationSelection: page.(chat.PresentationSelection),
+		PresentationVisibility: page.(chat.PresentationVisibility),
+		PresentationSelection:  page.(chat.PresentationSelection),
 	}
 	root.chatPages["second"] = second
 	// Keep composer geometry stable during this focus change: this test
@@ -265,11 +266,14 @@ func TestRootMessagesScrollbarCaptureStartsOnUnfocusedPane(t *testing.T) {
 		Editor: root.editors["second"], ViewportLayout: root.editors["second"].(editor.ViewportLayout), limit: 4,
 	}
 	root.editors["second"].SetValue("UNCHANGED DRAFT")
-	second.Update(messages.WheelCoalescedMsg{Delta: 1_000_000, X: root.paneGeometry.Panes["second"].X, Y: root.paneGeometry.Panes["second"].Y})
+	root.resizeAll()
+	secondShell := root.paneShells["second"]
+	secondTranscript := root.paneAreas(paneRect(secondShell.TranscriptArea)).transcript
+	second.Update(messages.WheelCoalescedMsg{Delta: 1_000_000, X: secondTranscript.X, Y: secondTranscript.Y})
 	root.View()
 	require.Equal(t, "profile", root.paneFocus())
 	r := root.paneGeometry.Panes["second"]
-	root.Update(tea.MouseClickMsg{X: r.X + r.W - 1, Y: root.paneAreas(r).gap.Y - 1, Button: tea.MouseLeft})
+	root.Update(tea.MouseClickMsg{X: secondTranscript.X + secondTranscript.W - 1, Y: secondTranscript.Y + secondTranscript.H - 1, Button: tea.MouseLeft})
 	require.Equal(t, "second", root.paneFocus())
 	require.Equal(t, r, root.paneGeometry.Panes["second"], "focus alone retains the painted thumb geometry")
 	require.True(t, second.IsMessagesScrollbarDragging())
@@ -291,32 +295,33 @@ func TestRootMessagesScrollbarUnfocusedPressUsesPaintedGeometry(t *testing.T) {
 		page := root.chatPages["second"]
 		second := &scrollbarCapturePage{
 			Page: page, SplitPresentation: page.(chat.SplitPresentation), messagesScrollbarOwner: page.(messagesScrollbarOwner),
-			SplitSidebarPresentation: page.(chat.SplitSidebarPresentation), PresentationVisibility: page.(chat.PresentationVisibility),
-			PresentationSelection: page.(chat.PresentationSelection),
+			PresentationVisibility: page.(chat.PresentationVisibility),
+			PresentationSelection:  page.(chat.PresentationSelection),
 		}
 		root.chatPages["second"] = second
-		// Unlike the stable-geometry case, this destination has no attachment
-		// banner. Focusing it grows the transcript after the initial press.
 		root.editors["second"].SetValue("destination draft")
-		r := root.paneGeometry.Panes["second"]
-		second.Update(messages.WheelCoalescedMsg{Delta: 1_000_000, X: r.X, Y: r.Y})
+		secondShell := root.paneShells["second"]
+		secondTranscript := root.paneAreas(paneRect(secondShell.TranscriptArea)).transcript
+		second.Update(messages.WheelCoalescedMsg{Delta: 1_000_000, X: secondTranscript.X, Y: secondTranscript.Y})
 		root.View()
-		press := tea.MouseClickMsg{X: r.X + r.W - 1, Y: root.paneAreas(r).gap.Y - 1, Button: tea.MouseLeft}
+		press := tea.MouseClickMsg{X: secondTranscript.X + secondTranscript.W - 1, Y: secondTranscript.Y + secondTranscript.H - 1, Button: tea.MouseLeft}
 		if !thumb {
-			press.X = r.X + r.W/2
+			press.X = secondTranscript.X + secondTranscript.W/2
 		}
 		root.Update(press)
 		require.Equal(t, "second", root.paneFocus())
-		require.NotEqual(t, r, root.paneGeometry.Panes["second"], "fixture must really change geometry during focus")
 		require.Equal(t, 1, second.presses, "original page receives exactly one press")
 		require.Equal(t, press, second.pressedAt)
 		require.Zero(t, first.presses)
-		require.Equal(t, thumb, second.pressedDragging, "only the painted thumb grants capture, before focus relayout")
+		require.Equal(t, thumb, second.pressedDragging, "only the painted thumb grants capture")
 		if thumb {
 			require.NotNil(t, root.messagesScrollbar)
+			// A subsequent geometry resize cancels the active drag safely.
+			root.handleWindowResize(root.width-2, root.height)
+			root.Update(tea.MouseMotionMsg{X: press.X, Y: press.Y - 1, Button: tea.MouseLeft})
 			require.True(t, root.messagesScrollbar.canceled, "actual geometry change safely cancels rather than rebasing stale drag offsets")
 			require.False(t, second.IsMessagesScrollbarDragging())
-			root.Update(tea.MouseReleaseMsg{X: 4, Y: root.editorTop(), Button: tea.MouseLeft})
+			root.Update(tea.MouseReleaseMsg{X: root.composerColumn().X + 4, Y: root.editorTop(), Button: tea.MouseLeft})
 			require.Nil(t, root.messagesScrollbar)
 			require.Zero(t, second.releases, "canceled release cannot click through into the destination")
 		} else {

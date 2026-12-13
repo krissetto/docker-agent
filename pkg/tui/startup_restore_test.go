@@ -227,19 +227,39 @@ func TestHiddenManagedSplitReacquiresMissedHistoryOnSelection(t *testing.T) {
 	}))
 	ts, err := tuistate.New(t.Context())
 	require.NoError(t, err)
-	for _, id := range []string{"active", "left", "right"} {
+	for _, id := range []string{"active", "hidden1", "hidden2", "right"} {
 		require.NoError(t, ts.AddTab(t.Context(), id, dir))
 	}
 	require.NoError(t, ts.SetActiveTab(t.Context(), "active"))
-	require.NoError(t, ts.SetPaneWorkspaceState(t.Context(), tuistate.PaneWorkspaceState{Version: 1, Workspaces: []tuistate.PaneWorkspace{{
-		AnchorSessionID: "left", FocusSessionID: "left", Layout: &tuistate.PaneLayoutNode{Ratio: 0.5, First: &tuistate.PaneLayoutNode{SessionID: "left"}, Second: &tuistate.PaneLayoutNode{SessionID: "right"}},
-	}}}))
+	require.NoError(t, ts.SetPaneWorkspaceState(t.Context(), tuistate.PaneWorkspaceState{
+		Version:               tuistate.PaneWorkspaceStateVersion,
+		ActiveAnchorSessionID: "active",
+		Workspaces: []tuistate.PaneWorkspace{{
+			AnchorSessionID: "active",
+			FocusSessionID:  "active",
+			Layout: &tuistate.PaneLayoutNode{
+				Ratio:  0.5,
+				First:  &tuistate.PaneLayoutNode{SessionID: "active"},
+				Second: &tuistate.PaneLayoutNode{SessionID: "right"},
+			},
+			Groups: []tuistate.PaneTabGroup{
+				{Tabs: []string{"active", "hidden1", "hidden2"}, SelectedSessionID: "active"},
+				{Tabs: []string{"right"}, SelectedSessionID: "right"},
+			},
+		}},
+	}))
 	require.NoError(t, ts.Close())
 
-	client, err := runtime.NewClient("http://example.invalid")
-	require.NoError(t, err)
-	transport, err := runtime.NewSessionTransport(client, runtime.WithSelectedSessionHistory())
-	require.NoError(t, err)
+	store := session.NewInMemorySessionStore()
+	for _, id := range []string{"hidden1", "hidden2"} {
+		s := session.New(session.WithID(id), session.WithAgentName("root"), session.WithWorkingDir(dir))
+		s.SetAttribute(runtime.SessionAgentAttribute, "root")
+		s.AddMessage(session.UserMessage("tail of " + id))
+		require.NoError(t, store.AddSession(t.Context(), s))
+	}
+	services := storeRuntime{store: store}
+	sessions := &coldRestoreSessions{lifecycleSessions: newLifecycleSessions(), store: store}
+
 	handles := make(map[string]*startupRestoreHandle)
 	restore := func(ctx context.Context, id, _ string) (SpawnedSession, error) {
 		header := session.New(session.WithID(id), session.WithAgentName("root"), session.WithWorkingDir(dir))
@@ -247,33 +267,47 @@ func TestHiddenManagedSplitReacquiresMissedHistoryOnSelection(t *testing.T) {
 		snapshot.AddMessage(session.UserMessage("tail of " + id))
 		handle := &startupRestoreHandle{lifecycleHandle: &lifecycleHandle{id: id}, snapshot: snapshot}
 		handles[id] = handle
-		a, err := app.NewResolved(ctx, transport, runtime.CommittedSessionView{SessionHandle: handle, Info: runtime.PreparedSessionViewInfo{
+		a, err := app.NewResolved(ctx, sessions, runtime.CommittedSessionView{SessionHandle: handle, Info: runtime.PreparedSessionViewInfo{
 			SessionID: id, Session: header, WorkingDir: dir, Binding: runtime.SessionBinding{AgentName: "root"},
-		}}, app.WithRuntimeServices(stubRuntime{}))
+		}}, app.WithRuntimeServices(services))
 		return SpawnedSession{App: a, Session: header}, err
 	}
 	initial, err := restore(t.Context(), "active", dir)
 	require.NoError(t, err)
 	root := New(t.Context(), nil, initial.App, dir, nil, WithHideSidebar(), WithSessionRestorer(restore), WithSavedTabEntries(func(context.Context) ([]runtime.SessionSummaryEntry, error) {
-		return []runtime.SessionSummaryEntry{{SessionID: "left"}, {SessionID: "right"}}, nil
+		return []runtime.SessionSummaryEntry{
+			{SessionID: "hidden1", WorkingDir: dir},
+			{SessionID: "hidden2", WorkingDir: dir},
+			{SessionID: "right", WorkingDir: dir},
+		}, nil
 	})).(*appModel)
-	probe := &restoreBarrierProbe{&lifecycleProgramModel{root}, make(chan string, 2)}
+	probe := &restoreBarrierProbe{&lifecycleProgramModel{root}, make(chan string, 4)}
 	driver := tuitest.New(t, probe, 160, 40, tuitest.WithTimeout(3*time.Second))
-	var cold []string
-	for range 2 {
-		select {
-		case id := <-probe.coldResets:
-			cold = append(cold, id)
-		case <-time.After(3 * time.Second):
-			t.Fatal("expected both observation barriers before selecting the inactive split workspace")
-		}
-	}
-	require.ElementsMatch(t, []string{"left", "right"}, cold)
-	driver.Send(messages.SwitchTabMsg{SessionID: "left"}).WaitFor(tuitest.Contains("tail of left")).WaitFor(tuitest.Contains("tail of right"))
+
+	// Selected split members ("active" and "right") hydrate on first frame;
+	// double-hidden local tabs ("hidden1", "hidden2") stay deferred until selected.
+	driver.WaitFor(tuitest.Contains("tail of active")).WaitFor(tuitest.Contains("tail of right"))
+	_, err = sessions.SessionByID("hidden1")
+	require.Error(t, err, "hidden1 must not be eagerly attached before selection")
+	_, err = sessions.SessionByID("hidden2")
+	require.Error(t, err, "hidden2 must not be eagerly attached before selection")
+	require.Empty(t, probe.coldResets, "selected split members must not hit cold reset barriers")
+
+	// Selecting hidden1 lazily materializes it in its own group without disturbing right.
+	driver.Send(messages.SwitchTabMsg{SessionID: "hidden1"}).WaitFor(tuitest.Contains("tail of hidden1")).WaitFor(tuitest.Contains("tail of right"))
+	_, err = sessions.SessionByID("hidden1")
+	require.NoError(t, err)
+	_, err = sessions.SessionByID("hidden2")
+	require.Error(t, err, "hidden2 must remain deferred until selected")
+
+	// Selecting hidden2 lazily materializes it in the same group without disturbing right.
+	driver.Send(messages.SwitchTabMsg{SessionID: "hidden2"}).WaitFor(tuitest.Contains("tail of hidden2")).WaitFor(tuitest.Contains("tail of right"))
+	_, err = sessions.SessionByID("hidden2")
+	require.NoError(t, err)
+
+	// Re-selecting already materialized tabs does not duplicate history loads.
 	driver.Send(messages.SwitchTabMsg{SessionID: "active"}).WaitFor(tuitest.Contains("tail of active"))
-	driver.Send(messages.SwitchTabMsg{SessionID: "left"}).WaitFor(tuitest.Contains("tail of left"))
-	require.EqualValues(t, 1, handles["active"].observed.Load())
-	for _, id := range cold {
-		require.EqualValues(t, 2, handles[id].observed.Load(), "only the missed baseline should be reacquired")
-	}
+	driver.Send(messages.SwitchTabMsg{SessionID: "hidden1"}).WaitFor(tuitest.Contains("tail of hidden1"))
+	require.EqualValues(t, 1, handles["active"].observed.Load(), "active should load history once")
+	require.EqualValues(t, 1, handles["right"].observed.Load(), "right should load history once")
 }

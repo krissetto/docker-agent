@@ -280,12 +280,20 @@ func TestAlignedSplitAndReviewSurfacesKeepSingleTopInset(t *testing.T) {
 		settings := messages.LayoutSettings{SidebarPosition: messages.SidebarRight, AlignInputWithMessages: true}
 		useVisibleGeometryChatPage(t, root, settings)
 		root.applyLayoutSettings(settings)
-		root.splitPane("profile", "second", splitRight)
-		require.GreaterOrEqual(t, root.paneShell.TranscriptArea.Y, 1, "the app-level inset is outside each pane")
+		root.handleWindowResize(280, 44)
+		root.splitPane("second", "profile", splitRight)
+		root.handleSwitchTab("profile")
+		shell := root.paneShells["profile"]
+		require.GreaterOrEqual(t, shell.TranscriptArea.Y, 1, "the app-level inset is outside each pane")
 		for _, rect := range root.paneGeometry.Panes {
 			require.GreaterOrEqual(t, rect.Y, 1)
 		}
-		require.True(t, root.sidebarContinuationAt(root.paneShell.SidebarHandle.X, root.composerLayout().editorTop), "split sidebar handle routes through the composer continuation")
+		handle := paneRect(shell.SidebarHandle)
+		y := root.composerLayout().editorTop
+		require.True(t, inPane(handle, handle.X, y), "the pane-local sidebar extends beside its aligned dock")
+		target, _, region := root.pointerTargetAt(handle.X, y)
+		require.Equal(t, "profile", target)
+		require.Equal(t, regionContent, region)
 		frame := strings.Split(ansi.Strip(root.View().Content), "\n")
 		require.Equal(t, strings.Repeat(" ", root.width), frame[0])
 	})
@@ -420,20 +428,20 @@ func TestAlignedComposerDockSplitSharesTranscriptColumn(t *testing.T) {
 	root := alignedDockFixture(t, messages.SidebarRight, "split draft")
 	root.splitPane("profile", "second", splitRight)
 	root.editor.SetValue("split draft")
-	root.resizeAll()
+	root.handleWindowResize(280, 44)
 	root.View()
 
-	assertAlignedDock(t, root, "split draft")
 	column, g := root.composerColumn(), root.composerLayout()
-	require.Equal(t, root.paneShell.TranscriptArea.X, column.X, "the split dock starts at the shared transcript column")
-	require.Equal(t, root.paneShell.TranscriptArea.Width, column.W, "the split dock is as wide as the shared transcript column")
+	shell := root.paneShells[root.paneFocus()]
+	require.Equal(t, shell.TranscriptArea.X, column.X, "the split dock starts at the leaf transcript column")
+	require.Equal(t, shell.TranscriptArea.Width, column.W, "the split dock is as wide as the leaf transcript column")
 	frame := frameLines(root)
 	require.Equal(t, ansi.Strip(root.renderMessageBar()), frame[root.height-root.messageBarHeight()], "the footer stays full width")
 	require.Contains(t, dockTabRow(root), "profile", "split tabs render inside the dock column")
 	require.Contains(t, ansi.Cut(frame[g.contextBottom-1], column.X, column.X+column.W), "Context")
-	require.NotContains(t, ansi.Cut(frame[g.contextBottom-1], column.X+column.W, root.width), "Context", "context usage stays out of the sidebar side")
-	for y := g.tabsTop; y < root.height-root.messageBarHeight(); y++ {
-		require.True(t, root.sidebarContinuationAt(root.paneShell.SidebarHandle.X, y), "split sidebar routing covers dock row %d", y)
+	require.NotContains(t, ansi.Cut(frame[g.contextBottom-1], shell.Sidebar.X, shell.Sidebar.X+shell.Sidebar.Width), "Context", "context usage stays out of the sidebar side")
+	for y := g.tabsTop; y < g.contextBottom; y++ {
+		require.True(t, y >= shell.Sidebar.Y && y < shell.Sidebar.Y+shell.Sidebar.Height, "leaf sidebar covers dock row %d", y)
 	}
 }
 

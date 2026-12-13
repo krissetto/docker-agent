@@ -71,6 +71,8 @@ func (s *Store) migrate(ctx context.Context) error {
 	// Add sidebar_collapsed column if it doesn't exist (migration for existing databases).
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE tabs ADD COLUMN sidebar_collapsed BOOLEAN NOT NULL DEFAULT 0`)
 
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE tabs ADD COLUMN sidebar_width INTEGER NOT NULL DEFAULT 0`)
+
 	// Add position column for explicit tab ordering.
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE tabs ADD COLUMN position INTEGER NOT NULL DEFAULT 0`)
 
@@ -223,12 +225,13 @@ type TabEntry struct {
 	SessionID        string
 	WorkingDir       string
 	SidebarCollapsed bool
+	SidebarWidth     int
 }
 
 // GetTabs returns all persisted tabs in position order, along with the active tab's session ID.
 func (s *Store) GetTabs(ctx context.Context) ([]TabEntry, string, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT session_id, working_dir, sidebar_collapsed FROM tabs
+		SELECT session_id, working_dir, sidebar_collapsed, sidebar_width FROM tabs
 		ORDER BY position ASC
 	`)
 	if err != nil {
@@ -239,7 +242,7 @@ func (s *Store) GetTabs(ctx context.Context) ([]TabEntry, string, error) {
 	var tabs []TabEntry
 	for rows.Next() {
 		var t TabEntry
-		if err := rows.Scan(&t.SessionID, &t.WorkingDir, &t.SidebarCollapsed); err != nil {
+		if err := rows.Scan(&t.SessionID, &t.WorkingDir, &t.SidebarCollapsed, &t.SidebarWidth); err != nil {
 			return nil, "", err
 		}
 		tabs = append(tabs, t)
@@ -252,6 +255,12 @@ func (s *Store) GetTabs(ctx context.Context) ([]TabEntry, string, error) {
 	_ = s.db.QueryRowContext(ctx, `SELECT session_id FROM active_tab WHERE id = 1`).Scan(&activeID)
 
 	return tabs, activeID, nil
+}
+
+// SetTabSidebar saves the owning tab's sidebar preference, independent of its pane.
+func (s *Store) SetTabSidebar(ctx context.Context, sessionID string, collapsed bool, width int) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE tabs SET sidebar_collapsed = ?, sidebar_width = ? WHERE session_id = ?`, collapsed, width, sessionID)
+	return err
 }
 
 // ToggleSidebarCollapsed inverts the sidebar collapsed state for a tab.
@@ -285,12 +294,22 @@ type PaneLayoutNode struct {
 	Second    *PaneLayoutNode `json:"second,omitempty"`
 }
 
-// PaneWorkspace records one tab group and its presentation-only pane topology.
+// PaneWorkspaceStateVersion is the current disk format version for pane workspace state.
+const PaneWorkspaceStateVersion = 2
+
+// PaneTabGroup records one ordered local tab group and its selected tab.
+type PaneTabGroup struct {
+	Tabs              []string `json:"tabs"`
+	SelectedSessionID string   `json:"selected_session_id,omitempty"`
+}
+
+// PaneWorkspace records one window and its presentation-only pane topology.
 type PaneWorkspace struct {
 	AnchorSessionID       string          `json:"anchor_session_id"`
 	FocusSessionID        string          `json:"focus_session_id"`
 	Layout                *PaneLayoutNode `json:"layout,omitempty"`
 	RestoreLayout         *PaneLayoutNode `json:"restore_layout,omitempty"`
+	Groups                []PaneTabGroup  `json:"groups,omitempty"`
 	SidebarCollapsed      bool            `json:"sidebar_collapsed,omitempty"`
 	SidebarPreferredWidth int             `json:"sidebar_preferred_width,omitempty"`
 	HasSidebar            bool            `json:"has_sidebar,omitempty"`
@@ -325,7 +344,7 @@ func (s *Store) GetPaneWorkspaceState(ctx context.Context) (PaneWorkspaceState, 
 // topology. SQLite skips identical writes, which are common during tab updates.
 func (s *Store) SetPaneWorkspaceState(ctx context.Context, state PaneWorkspaceState) error {
 	if state.Version == 0 {
-		state.Version = 1
+		state.Version = PaneWorkspaceStateVersion
 	}
 	encoded, err := json.Marshal(state)
 	if err != nil {

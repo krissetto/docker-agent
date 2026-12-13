@@ -271,49 +271,14 @@ func TestActualProgramKeyboardReturnResumesRetainedSlackAndIndependentHover(t *t
 	}, 80*time.Millisecond, "settled owners must leave no idle timer chain")
 }
 
-// Expose only the sidebar seam on an otherwise real page: the unsupported
-// split layout must return commands already collected before validation.
-type ownerSidebarCommandPage struct {
-	chat.Page
-
-	delivered chan struct{}
-}
-
-func (p *ownerSidebarCommandPage) SetSplitSidebarSettings(*chat.SidebarSettings) tea.Cmd {
-	return func() tea.Msg { close(p.delivered); return nil }
-}
-
-func (*ownerSidebarCommandPage) SplitSidebarSettings() (chat.SidebarSettings, bool) {
-	return chat.SidebarSettings{}, false
-}
-
-func TestResizePanesUnsupportedLayoutPreservesCollectedSidebarCommand(t *testing.T) {
+// A page without split presentation must not disturb the painted layout.
+func TestResizePanesUnsupportedLayoutDoesNotResizeOtherPages(t *testing.T) {
 	root, _, _ := wallClockRoot(t, 156, 48)
-	collected := &ownerSidebarCommandPage{Page: root.chatPage, delivered: make(chan struct{})}
-	root.chatPages["unsupported"] = collected
+	root.chatPages["unsupported"] = struct{ chat.Page }{root.chatPage}
+	before := root.paneGeometry
 	layout, ok := newSplitLayout("profile").Insert("unsupported", "profile", splitRight)
 	require.True(t, ok)
 	root.panes = layout
-	require.True(t, root.panePresentationEnabled(), "focused real page enters the measured branch")
-	require.False(t, root.supportsPanes(layout), "second page lacks the optional split seam")
-	cmd := root.resizePanes()
-	require.NotNil(t, cmd, "validation must not discard collected sidebar commands")
-	// Tea itself executes the returned batch, including nested batches.
-	model := &ownerSidebarCommandProgram{cmd: cmd}
-	startTestProgram(t, root, model, tea.WithOutput(io.Discard))
-	select {
-	case <-collected.delivered:
-	case <-time.After(time.Second):
-		t.Fatal("collected sidebar command was not delivered by the program")
-	}
-}
-
-type ownerSidebarCommandProgram struct {
-	cmd tea.Cmd
-}
-
-func (m *ownerSidebarCommandProgram) Init() tea.Cmd                       { return m.cmd }
-func (m *ownerSidebarCommandProgram) Update(tea.Msg) (tea.Model, tea.Cmd) { return m, nil }
-func (m *ownerSidebarCommandProgram) View() tea.View {
-	return tea.NewView("sidebar command preservation")
+	root.resizePanes()
+	require.Equal(t, before, root.paneGeometry)
 }

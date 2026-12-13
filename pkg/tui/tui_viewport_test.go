@@ -39,7 +39,7 @@ func TestSingleVisiblePaneHasNoHeaderAndFirstRowRoutesToTranscript(t *testing.T)
 				continue
 			}
 			require.NotContains(t, ansi.Strip(root.composePanes()), "Send to")
-			r := root.paneGeometry.Panes["profile"]
+			r := paneContentRect(root, "profile")
 			transcript := root.chatPages["profile"].(chat.SplitPresentation).TranscriptView()
 			require.Equal(t, r.H, lipgloss.Height(transcript), "no invisible heading row is reserved")
 			page.updates = nil

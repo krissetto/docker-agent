@@ -111,7 +111,7 @@ func newCloseTabTestModel(t *testing.T) *appModel {
 	m.editors = map[string]editor.Editor{}
 	m.sessionStates = map[string]*service.SessionState{}
 	m.pendingRestores = map[string]string{}
-	m.pendingSidebarCollapsed = map[string]bool{}
+	m.pendingSidebars = map[string]chat.SidebarSettings{}
 	m.stashedDialogs = map[string]stashedDialog{}
 	return m
 }

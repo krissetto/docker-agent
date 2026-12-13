@@ -75,14 +75,15 @@ func (m *appModel) openPanes() tea.Cmd {
 	if owner := m.paneWorkspaces.active; owner != nil {
 		ids = m.paneWorkspaces.members(owner)
 	}
+	visible := m.paneLayout()
 	for _, id := range ids {
 		label := m.paneChoiceLabel(id)
-		items = append(items, paneAction("Focus "+label, "Shared composer, draft, attachments and sidebar follow this session", messages.PaneActionMsg{Action: "focus", Source: id}))
-		if m.panesEnabled() {
-			items = append(items, paneAction("Remove pane: "+label, "Hide within this workspace; Focus restores hidden panes", messages.PaneActionMsg{Action: "remove", Source: id}))
+		items = append(items, paneAction("Focus "+label, "Composer, draft, attachments and sidebar follow this session", messages.PaneActionMsg{Action: "focus", Source: id}))
+		if m.panesEnabled() && visible.Contains(id) {
+			items = append(items, paneAction("Remove pane: "+label, "Merge this pane's tabs into another pane without closing sessions", messages.PaneActionMsg{Action: "remove", Source: id}))
 		}
 	}
-	items = append(items, paneAction("Single view", "Show only focused pane; Focus restores hidden panes", messages.PaneActionMsg{Action: "single", Source: focus}))
+	items = append(items, paneAction("Single view", "Merge all panes into the focused pane without closing sessions", messages.PaneActionMsg{Action: "single", Source: focus}))
 	for i, d := range m.paneGeometry.Dividers {
 		items = append(items, paneAction(fmt.Sprintf("Resize divider %d", i+1), "Arrow keys preview; Enter commits; Esc cancels", messages.PaneActionMsg{Action: "resize", DividerID: d.ID}))
 	}

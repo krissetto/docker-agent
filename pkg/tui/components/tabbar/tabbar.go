@@ -177,6 +177,7 @@ type TabBar struct {
 	// maxTitleLen is the maximum display length for tab titles.
 	// Configurable via user settings; defaults to the constant in tab.go.
 	maxTitleLen int
+	localMode   bool
 
 	// lastEnsuredIdx tracks which active tab was last scrolled-to by
 	// ensureActiveVisible. This prevents View() from overriding manual
@@ -326,6 +327,10 @@ func (t *TabBar) SetWidth(width int) tea.Cmd {
 
 // SetCloseTabEnabled enables or disables the close-tab key binding.
 func (t *TabBar) SetCloseTabEnabled(v bool) { t.keyMap.CloseTab.SetEnabled(v) }
+
+// SetLocalMode configures whether tab navigation emits local route switches
+// (Workspace: false) instead of workspace-level switches.
+func (t *TabBar) SetLocalMode(local bool) { t.localMode = local }
 
 // SetMaxTitleLength updates the title truncation limit.
 func (t *TabBar) SetMaxTitleLength(n int) (cmd tea.Cmd) {
@@ -625,7 +630,7 @@ func (t *TabBar) Update(msg tea.Msg) (cmd tea.Cmd) {
 				return nil
 			}
 			nextIdx := (t.activeIdx + 1) % len(t.tabs)
-			return core.CmdHandler(messages.SwitchTabMsg{Workspace: true, SessionID: t.tabs[nextIdx].SessionID})
+			return core.CmdHandler(messages.SwitchTabMsg{Workspace: !t.localMode, SessionID: t.tabs[nextIdx].SessionID})
 
 		case key.Matches(msg, t.keyMap.PrevTab):
 			if len(t.tabs) <= 1 {
@@ -635,7 +640,7 @@ func (t *TabBar) Update(msg tea.Msg) (cmd tea.Cmd) {
 			if prevIdx < 0 {
 				prevIdx = len(t.tabs) - 1
 			}
-			return core.CmdHandler(messages.SwitchTabMsg{Workspace: true, SessionID: t.tabs[prevIdx].SessionID})
+			return core.CmdHandler(messages.SwitchTabMsg{Workspace: !t.localMode, SessionID: t.tabs[prevIdx].SessionID})
 
 		case key.Matches(msg, t.keyMap.CloseTab):
 			if len(t.tabs) == 0 {
@@ -897,7 +902,11 @@ func (t *TabBar) handleMouseRelease(x int) (cmd tea.Cmd) {
 		finalTo--
 	}
 
-	return tea.Batch(cmd, core.CmdHandler(messages.ReorderTabMsg{FromIdx: from, ToIdx: finalTo}))
+	reorder := messages.ReorderTabMsg{FromIdx: from, ToIdx: finalTo}
+	if t.localMode && from >= 0 && from < len(t.tabs) {
+		reorder.SessionID = t.tabs[from].SessionID
+	}
+	return tea.Batch(cmd, core.CmdHandler(reorder))
 }
 
 func (t *TabBar) previewTabs() []messages.TabInfo {
@@ -1148,7 +1157,7 @@ func (t *TabBar) handleClick(x int) tea.Cmd {
 			return core.CmdHandler(messages.CloseTabMsg{SessionID: tab.SessionID})
 		case z.tabIdx >= 0 && z.tabIdx < len(t.tabs) && z.tabIdx != t.activeIdx:
 			t.armScrollPending()
-			return core.CmdHandler(messages.SwitchTabMsg{Workspace: true, SessionID: t.tabs[z.tabIdx].SessionID})
+			return core.CmdHandler(messages.SwitchTabMsg{Workspace: !t.localMode, SessionID: t.tabs[z.tabIdx].SessionID})
 		}
 		return nil
 	}

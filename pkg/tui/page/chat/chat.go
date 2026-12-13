@@ -238,7 +238,6 @@ type chatPage struct {
 	sidebarPresentationExtent int
 	hideSidebar               bool
 	layoutSettings            msgtypes.LayoutSettings
-	splitSidebarSettings      *SidebarSettings
 	contentOverlay            ContentOverlay
 
 	msgCancel       context.CancelFunc
@@ -402,7 +401,7 @@ func (p *chatPage) computeSidebarLayoutForSize(width, height int) sidebarLayout 
 
 	var mode sidebarLayoutMode
 	switch {
-	case sideBySide && width >= minWindowWidth && !p.presentationSidebarSettings().Collapsed:
+	case sideBySide && width >= minWindowWidth && !p.GetSidebarSettings().Collapsed:
 		mode = sidebarVertical
 	case sideBySide && width >= minWindowWidth:
 		mode = sidebarCollapsed
@@ -419,7 +418,7 @@ func (p *chatPage) computeSidebarLayoutForSize(width, height int) sidebarLayout 
 
 	switch mode {
 	case sidebarVertical:
-		l.sidebarWidth = p.sidebar.ClampWidth(p.presentationSidebarSettings().PreferredWidth, innerWidth)
+		l.sidebarWidth = p.sidebar.ClampWidth(p.GetSidebarSettings().PreferredWidth, innerWidth)
 		l.chatWidth = max(1, innerWidth-l.sidebarWidth)
 		if l.sidebarOnLeft {
 			l.sidebarStartX = 0
@@ -1192,7 +1191,7 @@ func (p *chatPage) renderSidebarHandle(height int) string {
 	}
 
 	glyph := collapseGlyph
-	if p.presentationSidebarSettings().Collapsed {
+	if p.GetSidebarSettings().Collapsed {
 		glyph = expandGlyph
 	}
 	lines[0] = styles.MutedStyle.Render(glyph)
@@ -1987,7 +1986,7 @@ func (p *chatPage) PointerTargetsMessages(x, y int) bool {
 		return !p.presentationHidden && g.Transcript.contains(x, y)
 	}
 	sl := p.computeSidebarLayout()
-	return y >= p.mainContentInset && !sl.isInBand(y-p.mainContentInset) && (sl.mode != sidebarVertical || p.presentationSidebarSettings().Collapsed || !sl.isInSidebar(x-styles.AppPadding))
+	return y >= p.mainContentInset && !sl.isInBand(y-p.mainContentInset) && (sl.mode != sidebarVertical || p.GetSidebarSettings().Collapsed || !sl.isInSidebar(x-styles.AppPadding))
 }
 
 // sidebarLocalPoint maps screen coordinates into the sidebar's own space. It
@@ -2060,7 +2059,7 @@ func (p *chatPage) routeMouseEvent(msg tea.Msg, _ int) tea.Cmd {
 		x, y = m.X, m.Y
 	}
 	adjustedX := x - styles.AppPadding
-	inSidebar := sl.mode == sidebarVertical && !p.presentationSidebarSettings().Collapsed && sl.isInSidebar(adjustedX)
+	inSidebar := sl.mode == sidebarVertical && !p.GetSidebarSettings().Collapsed && sl.isInSidebar(adjustedX)
 	inBand := !p.hideSidebar && !p.leanMode && sl.isInBand(y-p.mainContentInset) && adjustedX >= 0 && adjustedX < sl.innerWidth
 	if inSidebar || inBand {
 		p.messages.ClearPointerHover()
