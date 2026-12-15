@@ -193,27 +193,12 @@ func TestPaneFooterGapRenderingAcrossLayoutsAndResize(t *testing.T) {
 					for id := range root.paneGeometry.Panes {
 						r := paneContentRect(root, id)
 						areas := root.paneAreas(r)
-						if len(root.paneGeometry.Panes) == 1 {
-							require.Equal(t, r, areas.transcript)
-							require.Zero(t, areas.gap.H)
-							require.Zero(t, areas.title.H)
-							continue
-						}
-						require.Equal(t, r.H-2, areas.transcript.H)
-						require.Equal(t, 1, areas.gap.H)
-						require.Equal(t, 1, areas.title.H)
-						require.Equal(t, r.Y+r.H-1, areas.title.Y)
-						content := ansi.Cut(rows[areas.gap.Y-1], r.X, r.X+r.W)
-						gap := ansi.Cut(rows[areas.gap.Y], r.X, r.X+r.W)
-						title := ansi.Cut(rows[areas.title.Y], r.X, r.X+r.W)
-						require.Contains(t, ansi.Strip(content), "CONTENT", "exactly one reserved blank row")
-						require.Empty(t, strings.TrimSpace(ansi.Strip(gap)))
-						for _, cell := range chromeCells(gap) {
-							require.Nil(t, cell.bg, "gap preserves terminal transparency")
-						}
-						require.Equal(t, ansi.Strip(root.paneTitle(id, r.W)), ansi.Strip(title))
-						if size == [2]int{120, 40} && !dim {
-							t.Logf("%s footer rows: %q / %q / %q", id, ansi.Strip(content), ansi.Strip(gap), ansi.Strip(title))
+						require.Equal(t, r, areas.transcript)
+						require.Zero(t, areas.gap.H)
+						require.Zero(t, areas.title.H)
+						if r.H > 0 {
+							content := ansi.Cut(rows[r.Y+r.H-1], r.X, r.X+r.W)
+							require.Contains(t, ansi.Strip(content), "CONTENT", "transcript fills full pane height without redundant titlebar")
 						}
 					}
 				}
@@ -230,27 +215,11 @@ func TestPaneFooterGapIsNotAPointerTarget(t *testing.T) {
 	for _, id := range root.panes.Sessions() {
 		page := installPaneRecorder(root, id)
 		areas := root.paneAreas(paneContentRect(root, id))
+		require.Zero(t, areas.gap.H)
+		require.Zero(t, areas.title.H)
 		targets := page.Page.(interface{ PointerTargetsMessages(x, y int) bool })
-		for x := areas.gap.X; x < areas.gap.X+areas.gap.W; x++ {
-			require.True(t, targets.PointerTargetsMessages(x, areas.gap.Y-1))
-			require.False(t, targets.PointerTargetsMessages(x, areas.gap.Y))
-			require.False(t, targets.PointerTargetsMessages(x, areas.title.Y))
-			page.updates = nil
-			focus := root.paneFocus()
-			for range 2 {
-				root.Update(tea.MouseClickMsg{X: x, Y: areas.gap.Y, Button: tea.MouseLeft})
-				root.Update(tea.MouseMotionMsg{X: x, Y: areas.gap.Y, Button: tea.MouseLeft})
-				root.Update(tea.MouseReleaseMsg{X: x, Y: areas.gap.Y, Button: tea.MouseLeft})
-			}
-			root.Update(tea.MouseMotionMsg{X: x, Y: areas.gap.Y})
-			root.Update(messages.WheelCoalescedMsg{X: x, Y: areas.gap.Y, Delta: -1})
-			require.Equal(t, focus, root.paneFocus(), "gap is not a title focus target")
-			require.Empty(t, page.updates, "gap is not transcript content")
-			require.False(t, page.IsSelecting())
-			require.Nil(t, root.messagesScrollbar)
-			require.Nil(t, root.paneGesture)
-			require.False(t, root.tabBar.HasPointerCapture())
-			require.False(t, root.dialogMgr.Open())
+		for x := areas.transcript.X; x < areas.transcript.X+areas.transcript.W; x++ {
+			require.True(t, targets.PointerTargetsMessages(x, areas.transcript.Y+areas.transcript.H-1))
 		}
 	}
 }
@@ -261,9 +230,9 @@ func TestPaneFooterAreasTinyHeight(t *testing.T) {
 		r := splitRect{X: 3, Y: 5, W: 24, H: height}
 		areas := root.paneAreas(r)
 		require.Equal(t, height, areas.transcript.H+areas.gap.H+areas.title.H)
-		require.Equal(t, max(0, height-2), areas.transcript.H)
-		require.Equal(t, min(1, max(0, height-1)), areas.gap.H)
-		require.Equal(t, min(1, height), areas.title.H)
+		require.Equal(t, height, areas.transcript.H)
+		require.Zero(t, areas.gap.H)
+		require.Zero(t, areas.title.H)
 		require.Equal(t, r.Y+height, areas.title.Y+areas.title.H)
 	}
 }

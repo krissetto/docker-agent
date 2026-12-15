@@ -92,7 +92,7 @@ func (m *appModel) beginHostedLoad(id, target string, send *messages.SendMsg) te
 			if services == nil || services.SessionStore() == nil {
 				return hostedLoadResult{request: request, err: runtime.ErrUnsupported}
 			}
-			snapshot, err := services.SessionStore().GetSession(ctx, id)
+			snapshot, err := readSessionOwnHistory(ctx, services.SessionStore(), id)
 			if err != nil {
 				return hostedLoadResult{request: request, err: err}
 			}
@@ -256,7 +256,7 @@ func (m *appModel) configureCompatibilityHost(ctx context.Context, initial *app.
 			if services == nil || services.SessionStore() == nil {
 				return nil, runtime.ErrUnsupported
 			}
-			return services.SessionStore().GetSession(ctx, selected)
+			return readSessionOwnHistory(ctx, services.SessionStore(), selected)
 		}
 		snapshot, err := read(id)
 		if err != nil {
@@ -368,4 +368,14 @@ func registerCompatibilityRoot(ctx context.Context, owner *supervisor.Supervisor
 		return err
 	}
 	return nil
+}
+
+// readSessionOwnHistory reads a session without recursively hydrating embedded
+// child subagent transcripts when the store implements session.OwnHistoryStore,
+// falling back to store.GetSession otherwise.
+func readSessionOwnHistory(ctx context.Context, store session.Store, id string) (*session.Session, error) {
+	if reader, ok := store.(session.OwnHistoryStore); ok {
+		return reader.GetSessionOwnHistory(ctx, id)
+	}
+	return store.GetSession(ctx, id)
 }

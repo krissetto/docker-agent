@@ -686,7 +686,17 @@ func (s *InMemorySessionStore) MutateTodos(ctx context.Context, sessionID string
 
 // SQLiteSessionStore implements Store using SQLite.
 type SQLiteSessionStore struct {
-	db *sql.DB
+	db     *sql.DB
+	readDB *sql.DB
+	syncMu sync.Mutex
+	synced map[string]*syncedExecutionState
+}
+
+func (s *SQLiteSessionStore) reader() *sql.DB {
+	if s.readDB != nil {
+		return s.readDB
+	}
+	return s.db
 }
 
 // sessionSelectColumns is the canonical SELECT list for the sessions table.
@@ -714,7 +724,7 @@ type sessionPersistedFields struct {
 func sessionPersistedFieldsOf(session *Session) (sessionPersistedFields, error) {
 	var f sessionPersistedFields
 	var err error
-	f.ExecutionSettingsJSON, err = encodeExecutionSettings(session)
+	f.ExecutionSettingsJSON, err = encodeCompactExecutionSettings(session)
 	if err != nil {
 		return f, err
 	}
@@ -818,6 +828,13 @@ func (s *InMemorySessionStore) Close() error {
 // writable transactions (modernc: _txlock=immediate) when sharing a file. A
 // deferred read-then-write transaction may otherwise fail with BUSY_SNAPSHOT.
 func NewSQLiteSessionStoreFromDB(ctx context.Context, db *sql.DB) (store *SQLiteSessionStore, err error) {
+	return NewSQLiteSessionStoreFromDBWithReader(ctx, db, nil)
+}
+
+// NewSQLiteSessionStoreFromDBWithReader wraps a writer *sql.DB and an optional
+// concurrent read-only *sql.DB pool (e.g. query_only=ON in WAL mode). When
+// readDB is nil, read queries fall back to db. Store.Close() closes both pools.
+func NewSQLiteSessionStoreFromDBWithReader(ctx context.Context, db, readDB *sql.DB) (store *SQLiteSessionStore, err error) {
 	defer func() { err = classifySQLiteContextError(ctx, err) }()
 	if db == nil {
 		return nil, errors.New("db is nil")
@@ -827,10 +844,29 @@ func NewSQLiteSessionStoreFromDB(ctx context.Context, db *sql.DB) (store *SQLite
 	if _, err := db.ExecContext(ctx, `PRAGMA foreign_keys = ON`); err != nil {
 		return nil, fmt.Errorf("enabling sqlite foreign keys: %w", err)
 	}
+	configureSQLitePerformancePragmas(ctx, db)
 	if err := setupAndMigrate(ctx, db); err != nil {
 		return nil, err
 	}
-	return &SQLiteSessionStore{db: db}, nil
+	return &SQLiteSessionStore{db: db, readDB: readDB}, nil
+}
+
+// configureSQLitePerformancePragmas applies safe performance PRAGMAs to a
+// SQLite connection pool while preserving the connection's configured
+// synchronous durability setting (e.g. FULL in WAL mode).
+func configureSQLitePerformancePragmas(ctx context.Context, db *sql.DB) {
+	_, _ = db.ExecContext(ctx, `PRAGMA cache_size = -65536`)
+	_, _ = db.ExecContext(ctx, `PRAGMA temp_store = MEMORY`)
+}
+
+// WriterSynchronousMode returns the active SQLite PRAGMA synchronous level on
+// the writer connection (e.g. 2 for FULL).
+func (s *SQLiteSessionStore) WriterSynchronousMode(ctx context.Context) (int, error) {
+	var mode int
+	if err := s.db.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&mode); err != nil {
+		return 0, classifySQLiteContextError(ctx, err)
+	}
+	return mode, nil
 }
 
 // setupAndMigrate creates the bootstrap sessions table (if missing) and runs
@@ -899,13 +935,22 @@ func (s *SQLiteSessionStore) AddSession(ctx context.Context, session *Session) e
 	}
 
 	// Insert all messages into session_items
+	commitSync, err := s.syncSessionExecutionStateTx(ctx, tx, session)
+	if err != nil {
+		return fmt.Errorf("syncing session execution state: %w", classifySQLiteContextError(ctx, err))
+	}
+
 	for position, item := range session.Messages {
 		if err := s.addItemTx(ctx, tx, session.ID, position, item); err != nil {
 			return fmt.Errorf("adding item at position %d: %w", position, classifySQLiteContextError(ctx, err))
 		}
 	}
 
-	return classifySQLiteContextError(ctx, tx.Commit())
+	if err := tx.Commit(); err != nil {
+		return classifySQLiteContextError(ctx, err)
+	}
+	commitSync()
+	return nil
 }
 
 // scanSession scans a single row into a Session struct.
@@ -1002,7 +1047,7 @@ func (s *SQLiteSessionStore) GetSession(ctx context.Context, id string) (*Sessio
 	if id == "" {
 		return nil, ErrEmptyID
 	}
-	return s.loadSession(ctx, s.db, id)
+	return s.loadSession(ctx, s.reader(), id)
 }
 
 // sessionItemRow holds the raw data from a session_items row
@@ -1218,6 +1263,10 @@ func (s *SQLiteSessionStore) loadSessionWithItems(ctx context.Context, q querier
 		return nil, classifySQLiteContextError(ctx, err)
 	}
 
+	if err := loadSessionExecutionState(ctx, q, sess); err != nil {
+		return nil, classifySQLiteContextError(ctx, err)
+	}
+
 	sess.Messages, err = s.loadSessionItemsMode(ctx, q, id, recurseChildren)
 	if err != nil {
 		return nil, fmt.Errorf("loading session items: %w", classifySQLiteContextError(ctx, err))
@@ -1238,6 +1287,10 @@ func (s *SQLiteSessionStore) loadSessionByOrigin(ctx context.Context, q querier,
 		return nil, classifySQLiteContextError(ctx, err)
 	}
 
+	if err := loadSessionExecutionState(ctx, q, sess); err != nil {
+		return nil, classifySQLiteContextError(ctx, err)
+	}
+
 	sess.Messages, err = s.loadSessionItems(ctx, q, id)
 	if err != nil {
 		return nil, fmt.Errorf("loading session items: %w", classifySQLiteContextError(ctx, err))
@@ -1248,7 +1301,7 @@ func (s *SQLiteSessionStore) loadSessionByOrigin(ctx context.Context, q querier,
 
 // GetSessions retrieves all root sessions (excludes sub-sessions)
 func (s *SQLiteSessionStore) GetSessions(ctx context.Context) ([]*Session, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		"SELECT "+sessionSelectColumns+" FROM sessions WHERE parent_id IS NULL OR parent_id = '' ORDER BY created_at DESC")
 	if err != nil {
 		return nil, classifySQLiteContextError(ctx, err)
@@ -1268,9 +1321,12 @@ func (s *SQLiteSessionStore) GetSessions(ctx context.Context) ([]*Session, error
 		return nil, classifySQLiteContextError(ctx, err)
 	}
 
-	// Load messages for each session
+	// Load execution state and messages for each session
 	for _, session := range sessions {
-		items, err := s.loadSessionItems(ctx, s.db, session.ID)
+		if err := loadSessionExecutionState(ctx, s.reader(), session); err != nil {
+			return nil, fmt.Errorf("loading execution state for session %s: %w", session.ID, classifySQLiteContextError(ctx, err))
+		}
+		items, err := s.loadSessionItems(ctx, s.reader(), session.ID)
 		if err != nil {
 			return nil, fmt.Errorf("loading items for session %s: %w", session.ID, classifySQLiteContextError(ctx, err))
 		}
@@ -1314,7 +1370,7 @@ func (s *SQLiteSessionStore) sessionSummaries(ctx context.Context, scope Summary
 		query += " LIMIT ?"
 		args = append(args, page.Limit+1)
 	}
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.reader().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, classifySQLiteContextError(ctx, err)
 	}
@@ -1406,7 +1462,11 @@ func (s *SQLiteSessionStore) DeleteSession(ctx context.Context, id string) error
 		return ErrNotFound
 	}
 
-	return classifySQLiteContextError(ctx, tx.Commit())
+	if err := tx.Commit(); err != nil {
+		return classifySQLiteContextError(ctx, err)
+	}
+	s.invalidateSyncedState(id)
+	return nil
 }
 
 // UpdateSession updates an existing session's metadata, or creates it if it doesn't exist (upsert).
@@ -1474,10 +1534,19 @@ func (s *SQLiteSessionStore) UpdateSession(ctx context.Context, session *Session
 		return fmt.Errorf("update session %q: %w", session.ID, ErrOriginMismatch)
 	}
 
+	commitSync, err := s.syncSessionExecutionStateTx(ctx, tx, session)
+	if err != nil {
+		return fmt.Errorf("syncing session execution state: %w", classifySQLiteContextError(ctx, err))
+	}
+
 	// Note: Messages are NOT persisted here. They are persisted via events
 	// (UserMessageEvent, MessageAddedEvent, etc.) to avoid duplication.
 
-	return classifySQLiteContextError(ctx, tx.Commit())
+	if err := tx.Commit(); err != nil {
+		return classifySQLiteContextError(ctx, err)
+	}
+	commitSync()
+	return nil
 }
 
 // SetSessionStarred sets the starred status of a session.
@@ -1513,13 +1582,26 @@ const closeDrainTimeout = 5 * time.Second
 //
 // Mirrors sqliteutil.CloseDB; duplicated so pkg/session stays free of the
 // SQLite driver (see pkg/session/sqlitestore).
-func (s *SQLiteSessionStore) Close() error {
-	err := s.db.Close()
+func closeAndDrainDB(db *sql.DB) error {
+	if db == nil {
+		return nil
+	}
+	err := db.Close()
 	deadline := time.Now().Add(closeDrainTimeout)
-	for s.db.Stats().OpenConnections > 0 && time.Now().Before(deadline) {
+	for db.Stats().OpenConnections > 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
 	return err
+}
+
+func (s *SQLiteSessionStore) Close() error {
+	s.clearSyncedState()
+	var readErr error
+	if s.readDB != nil && s.readDB != s.db {
+		readErr = closeAndDrainDB(s.readDB)
+	}
+	writeErr := closeAndDrainDB(s.db)
+	return errors.Join(readErr, writeErr)
 }
 
 // AddMessage adds a message to a session at the next position.
@@ -1536,9 +1618,15 @@ func (s *SQLiteSessionStore) AddMessage(ctx context.Context, sessionID string, m
 
 	// Insert a new message at the next position
 	result, err := execSQLiteWrite(ctx, s.db,
-		`INSERT INTO session_items (session_id, position, item_type, agent_name, message_json, implicit, actor_pending, actor_accepted, actor_turn_id, actor_input_mode, input_origin, sender_id, sender_name, report_outcome)
-		 VALUES (?, (SELECT COALESCE(MAX(position), -1) + 1 FROM session_items WHERE session_id = ?), 'message', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		sessionID, sessionID, msg.AgentName, string(msgJSON), msg.Implicit, msg.Pending, msg.Accepted, msg.TurnID, msg.InputMode, msg.InputOrigin, msg.SenderID, msg.SenderName, msg.ReportOutcome)
+		`INSERT INTO session_items (session_id, position, item_type, agent_name, message_json, message_role, message_cost, implicit, actor_pending, actor_accepted, actor_turn_id, actor_input_mode, input_origin, sender_id, sender_name, report_outcome)
+		 VALUES (?, (SELECT COALESCE(MAX(position), -1) + 1 FROM session_items WHERE session_id = ?), 'message', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		sessionID, sessionID, msg.AgentName, string(msgJSON), string(msg.Message.Role), msg.Message.Cost, msg.Implicit, msg.Pending, msg.Accepted, msg.TurnID, msg.InputMode, msg.InputOrigin, msg.SenderID, msg.SenderName, msg.ReportOutcome)
+	if err != nil && strings.Contains(err.Error(), "no column named message_role") {
+		result, err = execSQLiteWrite(ctx, s.db,
+			`INSERT INTO session_items (session_id, position, item_type, agent_name, message_json, implicit, actor_pending, actor_accepted, actor_turn_id, actor_input_mode, input_origin, sender_id, sender_name, report_outcome)
+			 VALUES (?, (SELECT COALESCE(MAX(position), -1) + 1 FROM session_items WHERE session_id = ?), 'message', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			sessionID, sessionID, msg.AgentName, string(msgJSON), msg.Implicit, msg.Pending, msg.Accepted, msg.TurnID, msg.InputMode, msg.InputOrigin, msg.SenderID, msg.SenderName, msg.ReportOutcome)
+	}
 	if err != nil {
 		return 0, fmt.Errorf("inserting message: %w", classifySQLiteContextError(ctx, err))
 	}
@@ -1618,8 +1706,8 @@ func (s *SQLiteSessionStore) UpdateMessage(ctx context.Context, sessionID string
 	defer func() { _ = tx.Rollback() }()
 
 	result, err := tx.ExecContext(ctx,
-		`UPDATE session_items SET message_json = ?, implicit = ?, actor_pending = ?, actor_accepted = ?, actor_turn_id = ?, actor_input_mode = ?, input_origin = ?, sender_id = ?, sender_name = ?, report_outcome = ?, stream_open = 0 WHERE session_id = ? AND id = ? AND item_type = 'message'`,
-		string(msgJSON), msg.Implicit, msg.Pending, msg.Accepted, msg.TurnID, msg.InputMode, msg.InputOrigin, msg.SenderID, msg.SenderName, msg.ReportOutcome, sessionID, messageID)
+		`UPDATE session_items SET message_json = ?, message_role = ?, message_cost = ?, implicit = ?, actor_pending = ?, actor_accepted = ?, actor_turn_id = ?, actor_input_mode = ?, input_origin = ?, sender_id = ?, sender_name = ?, report_outcome = ?, stream_open = 0 WHERE session_id = ? AND id = ? AND item_type = 'message'`,
+		string(msgJSON), string(msg.Message.Role), msg.Message.Cost, msg.Implicit, msg.Pending, msg.Accepted, msg.TurnID, msg.InputMode, msg.InputOrigin, msg.SenderID, msg.SenderName, msg.ReportOutcome, sessionID, messageID)
 	if err != nil {
 		return fmt.Errorf("updating message: %w", classifySQLiteContextError(ctx, err))
 	}
@@ -1686,7 +1774,7 @@ func (s *SQLiteSessionStore) AddSubSession(ctx context.Context, parentSessionID 
 
 // upsertSubSessionTx imports a missing session and its initial history.
 func (s *SQLiteSessionStore) upsertSubSessionTx(ctx context.Context, tx *sql.Tx, subSession *Session) error {
-	if err := s.upsertSessionRowTx(ctx, tx, subSession); err != nil {
+	if _, err := s.upsertSessionRowTx(ctx, tx, subSession); err != nil {
 		return fmt.Errorf("upserting sub-session: %w", classifySQLiteContextError(ctx, err))
 	}
 
@@ -1718,10 +1806,10 @@ func (s *SQLiteSessionStore) ensureSubSessionTx(ctx context.Context, tx *sql.Tx,
 // upsertSessionRowTx inserts or updates a session row within a transaction.
 // Used for sub-session snapshots, whose row may already exist from an
 // earlier turn's persist or a title update.
-func (s *SQLiteSessionStore) upsertSessionRowTx(ctx context.Context, tx *sql.Tx, session *Session) error {
+func (s *SQLiteSessionStore) upsertSessionRowTx(ctx context.Context, tx *sql.Tx, session *Session) (func(), error) {
 	fields, err := sessionPersistedFieldsOf(session)
 	if err != nil {
-		return classifySQLiteContextError(ctx, err)
+		return nil, classifySQLiteContextError(ctx, err)
 	}
 
 	_, err = tx.ExecContext(ctx,
@@ -1755,7 +1843,14 @@ func (s *SQLiteSessionStore) upsertSessionRowTx(ctx context.Context, tx *sql.Tx,
 		session.WorkingDir, session.CreatedAt.Format(time.RFC3339), session.Starred,
 		fields.PermissionsJSON, fields.AgentModelOverridesJSON, fields.CustomModelsUsedJSON, false,
 		fields.ParentID, fields.InstructionContextJSON, fields.AttributesJSON, fields.ExecutionSettingsJSON)
-	return classifySQLiteContextError(ctx, err)
+	if err != nil {
+		return nil, classifySQLiteContextError(ctx, err)
+	}
+	commitSync, err := s.syncSessionExecutionStateTx(ctx, tx, session)
+	if err != nil {
+		return nil, classifySQLiteContextError(ctx, err)
+	}
+	return commitSync, nil
 }
 
 // addItemTx inserts a session item within a transaction.
@@ -1767,9 +1862,9 @@ func (s *SQLiteSessionStore) addItemTx(ctx context.Context, tx *sql.Tx, sessionI
 			return fmt.Errorf("marshaling message: %w", classifySQLiteContextError(ctx, err))
 		}
 		_, err = tx.ExecContext(ctx,
-			`INSERT INTO session_items (session_id, position, item_type, agent_name, message_json, implicit, actor_pending, actor_accepted, actor_turn_id, actor_input_mode, input_origin, sender_id, sender_name, report_outcome)
-			 VALUES (?, ?, 'message', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			sessionID, position, item.Message.AgentName, string(msgJSON), item.Message.Implicit, item.Message.Pending, item.Message.Accepted, item.Message.TurnID, item.Message.InputMode, item.Message.InputOrigin, item.Message.SenderID, item.Message.SenderName, item.Message.ReportOutcome)
+			`INSERT INTO session_items (session_id, position, item_type, agent_name, message_json, message_role, message_cost, implicit, actor_pending, actor_accepted, actor_turn_id, actor_input_mode, input_origin, sender_id, sender_name, report_outcome)
+			 VALUES (?, ?, 'message', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			sessionID, position, item.Message.AgentName, string(msgJSON), string(item.Message.Message.Role), item.Message.Message.Cost, item.Message.Implicit, item.Message.Pending, item.Message.Accepted, item.Message.TurnID, item.Message.InputMode, item.Message.InputOrigin, item.Message.SenderID, item.Message.SenderName, item.Message.ReportOutcome)
 		return classifySQLiteContextError(ctx, err)
 
 	case item.SubSession != nil:
@@ -1840,16 +1935,8 @@ func (s *SQLiteSessionStore) PersistCompaction(ctx context.Context, compacted *S
 	if err != nil {
 		return classifySQLiteContextError(ctx, err)
 	}
-	// A compaction that installs a recall pin replaces only that settings key,
-	// in the same transaction as the summary row.
-	pinsJSON := "null"
-	if item.HasRecallPin() {
-		data, err := json.Marshal(snapshot.RecallPinsSnapshot())
-		if err != nil {
-			return classifySQLiteContextError(ctx, err)
-		}
-		pinsJSON = string(data)
-	}
+	// A compaction that installs a recall pin updates session_recall_pins
+	// in the same transaction as the summary row without rewriting execution_settings.
 
 	tx, err := beginSQLiteWrite(ctx, s.db)
 	if err != nil {
@@ -1866,16 +1953,12 @@ func (s *SQLiteSessionStore) PersistCompaction(ctx context.Context, compacted *S
 		ON CONFLICT(id) DO UPDATE SET
 			input_tokens = excluded.input_tokens,
 			output_tokens = excluded.output_tokens,
-			cost = excluded.cost,
-			execution_settings = CASE WHEN ? THEN json_set(
-				CASE WHEN json_valid(sessions.execution_settings) AND sessions.execution_settings != '' THEN sessions.execution_settings ELSE '{}' END,
-				'$.recall_pins', json(?)) ELSE sessions.execution_settings END
+			cost = excluded.cost
 		WHERE sessions.origin = excluded.origin`,
 		snapshot.ID, snapshot.Origin, snapshot.ToolsApproved, string(snapshot.SafetyPolicy), snapshot.InputTokens, snapshot.OutputTokens,
 		snapshot.Title, snapshot.Cost, snapshot.SendUserMessage, snapshot.MaxIterations, snapshot.WorkingDir,
 		snapshot.CreatedAt.Format(time.RFC3339), snapshot.Starred, fields.PermissionsJSON, fields.AgentModelOverridesJSON,
-		fields.CustomModelsUsedJSON, false, fields.ParentID, fields.InstructionContextJSON, fields.AttributesJSON, fields.ExecutionSettingsJSON,
-		item.HasRecallPin(), pinsJSON)
+		fields.CustomModelsUsedJSON, false, fields.ParentID, fields.InstructionContextJSON, fields.AttributesJSON, fields.ExecutionSettingsJSON)
 	if err != nil {
 		return classifySQLiteContextError(ctx, err)
 	}
@@ -1894,8 +1977,18 @@ func (s *SQLiteSessionStore) PersistCompaction(ctx context.Context, compacted *S
 	if err != nil {
 		return classifySQLiteContextError(ctx, err)
 	}
+	var commitPinSync func()
+	if item.HasRecallPin() {
+		commitPinSync, err = s.syncSessionRecallPinsTx(ctx, tx, snapshot.ID, snapshot.RecallPinsSnapshot())
+		if err != nil {
+			return classifySQLiteContextError(ctx, err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return classifySQLiteContextError(ctx, err)
+	}
+	if commitPinSync != nil {
+		commitPinSync()
 	}
 	compacted.applyCompaction(inputTokens, outputTokens, resultingCost, item)
 	return nil

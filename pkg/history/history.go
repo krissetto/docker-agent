@@ -140,6 +140,9 @@ func (h *History) FindNextContains(query string, from int) (msg string, idx int,
 // addInMemory removes any prior occurrence of message and appends it as the
 // most recent entry.
 func (h *History) addInMemory(message string) {
+	if n := len(h.Messages); n > 0 && h.Messages[n-1] == message {
+		return
+	}
 	h.Messages = slices.DeleteFunc(h.Messages, func(m string) bool {
 		return m == message
 	})
@@ -175,6 +178,7 @@ func (h *History) load() error {
 		return err
 	}
 
+	raw := h.Messages
 	for line := range bytes.Lines(data) {
 		line = bytes.TrimSuffix(line, []byte("\n"))
 		if len(line) == 0 {
@@ -187,8 +191,22 @@ func (h *History) load() error {
 		// Redact on read so a history file that predates redaction
 		// (or was tampered with externally) never exposes secrets to
 		// the in-memory navigation cursor or downstream callers.
-		h.addInMemory(portcullis.Redact(msg))
+		raw = append(raw, portcullis.Redact(msg))
 	}
+	if len(raw) == 0 {
+		return nil
+	}
+	lastIdx := make(map[string]int, len(raw))
+	for i, msg := range raw {
+		lastIdx[msg] = i
+	}
+	deduped := make([]string, 0, len(lastIdx))
+	for i, msg := range raw {
+		if lastIdx[msg] == i {
+			deduped = append(deduped, msg)
+		}
+	}
+	h.Messages = deduped
 	return nil
 }
 

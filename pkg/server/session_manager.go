@@ -229,6 +229,15 @@ func (sm *SessionManager) GetSession(ctx context.Context, id string) (*session.S
 	return sess.Clone(), nil
 }
 
+// getSessionOwnHistory reads a session's own row/history without recursively
+// hydrating descendant subsessions when the backing store supports it.
+func (sm *SessionManager) getSessionOwnHistory(ctx context.Context, id string) (*session.Session, error) {
+	if own, ok := sm.sessionStore.(session.OwnHistoryStore); ok {
+		return own.GetSessionOwnHistory(ctx, id)
+	}
+	return sm.sessionStore.GetSession(ctx, id)
+}
+
 // ErrInvalidWorkingDir marks a rejected client-supplied working_dir in
 // CreateSession (raw "..", nonexistent or non-directory path, outside the
 // configured root). Matched via errors.Is by the HTTP handler to answer
@@ -417,19 +426,24 @@ func (sm *SessionManager) ForkSession(ctx context.Context, sessionID string, use
 	sm.mux.Lock()
 	defer sm.mux.Unlock()
 
-	parent, err := sm.GetSession(ctx, sessionID)
+	var parent *session.Session
+	var err error
+	if handle := sm.loadedSession(sessionID); handle != nil {
+		parent, err = handle.Snapshot(ctx)
+	} else {
+		parent, err = sm.getSessionOwnHistory(ctx, sessionID)
+		if err == nil && (parent.ParentID != "" || parent.AttributesSnapshot()[sessionAgentAttribute] != "") {
+			handle, handleErr := sm.Handle(ctx, sessionID)
+			if handleErr != nil {
+				return nil, handleErr
+			}
+			parent, err = handle.Snapshot(ctx)
+		} else if err == nil {
+			parent = parent.Clone()
+		}
+	}
 	if err != nil {
 		return nil, err
-	}
-	if parent.ParentID != "" || parent.AttributesSnapshot()[sessionAgentAttribute] != "" {
-		handle, err := sm.Handle(ctx, sessionID)
-		if err != nil {
-			return nil, err
-		}
-		parent, err = handle.Snapshot(ctx)
-		if err != nil {
-			return nil, err
-		}
 	}
 
 	itemIndex, err := userMessageOrdinalToItemIndex(parent, userMessageOrdinal)
@@ -546,7 +560,7 @@ func (sm *SessionManager) DeleteSession(ctx context.Context, sessionID string) e
 		sm.forgetDeletedSessions(ctx, rs.registry, sessionID)
 		return nil
 	}
-	sess, err := sm.sessionStore.GetSession(ctx, sessionID)
+	sess, err := sm.getSessionOwnHistory(ctx, sessionID)
 	if err != nil {
 		return err
 	}
@@ -641,7 +655,7 @@ func (sm *SessionManager) editSession(ctx context.Context, id string, edit runti
 		_, err := handle.Edit(ctx, edit)
 		return err
 	}
-	sess, err := sm.sessionStore.GetSession(ctx, id)
+	sess, err := sm.getSessionOwnHistory(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -656,7 +670,7 @@ func (sm *SessionManager) editSession(ctx context.Context, id string, edit runti
 	sm.mux.Lock()
 	defer sm.mux.Unlock()
 	// Reload under the catalog lock; never modify a borrowed store pointer.
-	sess, err = sm.sessionStore.GetSession(ctx, id)
+	sess, err = sm.getSessionOwnHistory(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -841,16 +855,13 @@ func (sm *SessionManager) BatchDeleteSessions(ctx context.Context, sessionIDs []
 
 // BatchExportSessions exports multiple sessions as JSON
 func (sm *SessionManager) BatchExportSessions(ctx context.Context, sessionIDs []string) (map[string]any, error) {
-	sm.mux.Lock()
-	defer sm.mux.Unlock()
-
 	export := make(map[string]any)
 	export["export_format"] = "json"
 	export["timestamp"] = time.Now().Format(time.RFC3339)
 
 	exportedSessions := make([]map[string]any, 0, len(sessionIDs))
 	for _, sessionID := range sessionIDs {
-		sess, err := sm.sessionStore.GetSession(ctx, sessionID)
+		sess, err := sm.getSessionOwnHistory(ctx, sessionID)
 		if err != nil {
 			continue // Skip sessions that can't be retrieved
 		}
@@ -877,10 +888,7 @@ func (sm *SessionManager) BatchExportSessions(ctx context.Context, sessionIDs []
 
 // ExportSessionForRecovery exports a single session as JSON for recovery
 func (sm *SessionManager) ExportSessionForRecovery(ctx context.Context, sessionID string) (map[string]any, error) {
-	sm.mux.Lock()
-	defer sm.mux.Unlock()
-
-	sess, err := sm.sessionStore.GetSession(ctx, sessionID)
+	sess, err := sm.getSessionOwnHistory(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}

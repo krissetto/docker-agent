@@ -1,6 +1,8 @@
 # Linux static build follows the repository Dockerfile's builder-linux target.
-ARG GO_VERSION="1.27.0"
-ARG ALPINE_VERSION="3.23"
+ARG GO_VERSION="1.27.5"
+ARG PYTHON_VERSION="3.15.3"
+ARG UV_VERSION="0.13.15"
+ARG ALPINE_VERSION="3.24"
 ARG XX_VERSION="1.9.0"
 
 FROM --platform=$BUILDPLATFORM tonistiigi/xx:${XX_VERSION} AS xx
@@ -47,7 +49,7 @@ printf '%s  task.tar.gz\n' "$checksum" | sha256sum -c -
 tar -xzf task.tar.gz task LICENSE
 EOF_TASK
 
-# Target-independent directory skeleton, created on $BUILDPLATFORM so the target-platform runtime stage needs no RUN.
+# Target-independent directory skeleton.
 FROM --platform=$BUILDPLATFORM alpine:${ALPINE_VERSION} AS layout
 RUN <<EOF_LAYOUT
 set -eux
@@ -57,14 +59,43 @@ chmod 0755 /layout/usr/local/share/licenses /layout/usr/local/share/licenses/tas
 chmod 0700 /layout/home/agent/.config /layout/home/agent/.config/cagent /layout/home/agent/.config/cagent/hooks.d /layout/home/agent/.cagent
 EOF_LAYOUT
 
+# Use target-native toolchains, not the cross-compiler from the builder.
+FROM golang:${GO_VERSION}-trixie AS go-tools
+FROM python:${PYTHON_VERSION}-slim-trixie AS python-tools
+FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv-tools
+
 FROM docker/sandbox-templates:shell-docker@sha256:5fc81bc7a127e59d81b244a06831ae3212a0310b2e5a0349c54e29249e45e919 AS runtime
 ARG ASYNC_AGENT_KIT_VERSION="0.1.0"
 # Disable legacy implicit Docker elevation so it cannot bypass a denied dockerd@1 request.
 LABEL com.docker.sandboxes.start-docker="false" \
     com.docker.async-agent.kit.version=$ASYNC_AGENT_KIT_VERSION
 USER root
-# openssh-client (ssh-keygen, ssh-add) is already installed in the pinned base image for both amd64 and arm64,
-# so no target-platform RUN is needed to install it.
+# Keep Ubuntu's system Python intact. Install the runtime libraries for the
+# official CPython build, plus the compiler and headers needed for cgo.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    gcc libc6-dev make \
+    libbz2-1.0 libexpat1 libffi8 libgdbm6t64 libgdbm-compat4t64 liblzma5 \
+    libncursesw6 libreadline8t64 libsqlite3-0 libssl3t64 libtk8.6 libuuid1 libzstd1 zlib1g \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=python-tools /usr/local/ /usr/local/
+COPY --from=uv-tools /uv /uvx /usr/local/bin/
+COPY --from=go-tools /usr/local/go/ /usr/local/go/
+ENV PATH="/usr/local/go/bin:/usr/local/bin:${PATH}"
+ARG GO_VERSION PYTHON_VERSION UV_VERSION
+RUN <<EOF_TOOLS
+set -eu
+ldconfig
+test "$(go env GOVERSION)" = "go${GO_VERSION}"
+test "$(python3 --version)" = "Python ${PYTHON_VERSION}"
+python3 -c 'import bz2, ctypes, lzma, sqlite3, ssl, venv, zlib'
+python3 -m pip --version
+test "$(uv --version | cut -d' ' -f2)" = "${UV_VERSION}"
+uvx --version
+printf '#include <stdio.h>\nint main(void) { return 0; }\n' | gcc -x c - -o /tmp/kit-gcc-check
+/tmp/kit-gcc-check
+rm /tmp/kit-gcc-check
+EOF_TOOLS
+
 COPY --from=builder --chmod=0755 /docker-agent /opt/async-agent/docker-agent
 COPY --from=task --chown=root:root --chmod=0755 /task/task /usr/local/bin/task
 COPY --from=layout --chown=root:root --chmod=0755 /layout/usr/local/share/licenses/ /usr/local/share/licenses/

@@ -40,9 +40,16 @@ func TestCompactSidebarShellUsesAtMostTwoRows(t *testing.T) {
 		for _, width := range []int{20, 80, 160} {
 			p.SetSize(width, 24)
 			shell := p.MeasureSplitShell(width, 24)
+			gap := 0
+			if position == msgtypes.SidebarTop {
+				gap = 1
+			}
 			require.LessOrEqual(t, shell.Sidebar.Height, 2)
-			require.GreaterOrEqual(t, shell.TranscriptArea.Height, 22)
-			require.Equal(t, 24, shell.Sidebar.Height+shell.TranscriptArea.Height)
+			require.GreaterOrEqual(t, shell.TranscriptArea.Height, 22-gap)
+			require.Equal(t, 24, shell.Sidebar.Height+gap+shell.TranscriptArea.Height)
+			if position == msgtypes.SidebarTop {
+				require.Equal(t, shell.Sidebar.Height+1, shell.TranscriptArea.Y)
+			}
 		}
 	}
 }

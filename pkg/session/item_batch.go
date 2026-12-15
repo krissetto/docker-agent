@@ -169,7 +169,7 @@ func (s *SQLiteSessionStore) AppendItemsWithBinding(ctx context.Context, session
 		if activeAgent != "" {
 			snapshot.AgentName = activeAgent
 		}
-		if err := s.upsertSessionRowTx(ctx, tx, snapshot); err != nil {
+		if _, err := s.upsertSessionRowTx(ctx, tx, snapshot); err != nil {
 			return receipt, err
 		}
 	}

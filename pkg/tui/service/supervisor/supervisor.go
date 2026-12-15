@@ -451,17 +451,19 @@ func (s *Supervisor) runTabNotifier() {
 		case <-s.tabNotify:
 			for {
 				s.mu.Lock()
-				var pending *messages.TabsUpdatedMsg
+				var inputs []tabInfoInput
+				var activeIdx int
 				sender := s.tabSender
 				if s.tabsDirty && sender != nil {
-					pending = &messages.TabsUpdatedMsg{Tabs: s.buildTabInfoLocked(), ActiveIdx: s.activeIndexLocked()}
+					inputs = s.snapshotTabInfoInputsLocked()
+					activeIdx = s.activeIndexLocked()
 				}
 				s.tabsDirty = false
 				s.mu.Unlock()
-				if pending == nil || sender == nil {
+				if inputs == nil || sender == nil {
 					break
 				}
-				sender(*pending)
+				sender(messages.TabsUpdatedMsg{Tabs: buildTabInfo(inputs), ActiveIdx: activeIdx})
 			}
 		}
 	}
@@ -490,14 +492,18 @@ func (s *Supervisor) runtimeTreeInvalidationOwnerLocked(services app.Services) s
 // attention reports a strict descendant waiting on a human, from the same
 // portable tree for in-process and remote owners.
 func tabActivity(runner *SessionTab, snapshots map[*subagent.Tree]subagent.Snapshot) (activity messages.TabActivity, attached, attention bool) {
-	own := ownSessionActivity(runner.sessionState)
-	if runner.App == nil {
+	return tabActivityForState(runner.sessionState, runner.App, snapshots)
+}
+
+func tabActivityForState(sessionState runtime.SessionState, application *app.App, snapshots map[*subagent.Tree]subagent.Snapshot) (activity messages.TabActivity, attached, attention bool) {
+	own := ownSessionActivity(sessionState)
+	if application == nil {
 		return own, false, false
 	}
-	attachedNode := runner.App.AttachedSubagent()
+	attachedNode := application.AttachedSubagent()
 	attached = attachedNode != nil
 	var nodeID subagent.NodeID
-	sess := runner.App.Session()
+	sess := application.Session()
 	if attachedNode != nil {
 		nodeID = attachedNode.NodeID
 	} else if sess != nil {
@@ -505,7 +511,7 @@ func tabActivity(runner *SessionTab, snapshots map[*subagent.Tree]subagent.Snaps
 	}
 	var snapshot subagent.Snapshot
 	// One in-process tree is shared by every view of its runtime: read it once per rebuild.
-	if provider, ok := runner.App.Runtime().(interface{ SubagentTree() *subagent.Tree }); ok && provider.SubagentTree() != nil {
+	if provider, ok := application.Runtime().(interface{ SubagentTree() *subagent.Tree }); ok && provider.SubagentTree() != nil {
 		tree := provider.SubagentTree()
 		cached, found := snapshots[tree]
 		if !found {
@@ -513,7 +519,7 @@ func tabActivity(runner *SessionTab, snapshots map[*subagent.Tree]subagent.Snaps
 			snapshots[tree] = cached
 		}
 		snapshot = cached
-	} else if view := runner.App.SubagentTreeSnapshot(); view != nil {
+	} else if view := application.SubagentTreeSnapshot(); view != nil {
 		snapshot = *view
 	} else {
 		return own, attached, false
@@ -571,30 +577,57 @@ func strictDescendantState(node subagent.NodeSnapshot) messages.TabActivity {
 	return messages.TabActivityNone
 }
 
-// buildTabInfoLocked builds tab info (must be called with lock held).
-func (s *Supervisor) buildTabInfoLocked() []messages.TabInfo {
-	tabs := make([]messages.TabInfo, 0, len(s.order))
-	snapshots := make(map[*subagent.Tree]subagent.Snapshot)
+type tabInfoInput struct {
+	id                string
+	title             string
+	isActive          bool
+	sessionState      runtime.SessionState
+	needsAttn         bool
+	recoveryUncertain bool
+	app               *app.App
+}
+
+// snapshotTabInfoInputsLocked captures the minimal per-tab fields needed to
+// build TabInfo without holding s.mu during subagent tree snapshots/walks.
+func (s *Supervisor) snapshotTabInfoInputsLocked() []tabInfoInput {
+	inputs := make([]tabInfoInput, 0, len(s.order))
 	for _, id := range s.order {
 		runner := s.runners[id]
 		if runner == nil {
 			continue
 		}
-
 		title := runner.title
 		if title == "" {
 			title = filepath.Base(runner.WorkingDir)
 		}
+		inputs = append(inputs, tabInfoInput{
+			id:                id,
+			title:             title,
+			isActive:          id == s.activeID,
+			sessionState:      runner.sessionState,
+			needsAttn:         runner.NeedsAttn,
+			recoveryUncertain: runner.projection.RecoveryUncertain(),
+			app:               runner.App,
+		})
+	}
+	return inputs
+}
 
-		activity, attached, attention := tabActivity(runner, snapshots)
+// buildTabInfo derives TabInfo outside s.mu so tree snapshots and walks never
+// block event routing or presentation updates.
+func buildTabInfo(inputs []tabInfoInput) []messages.TabInfo {
+	tabs := make([]messages.TabInfo, 0, len(inputs))
+	snapshots := make(map[*subagent.Tree]subagent.Snapshot)
+	for _, in := range inputs {
+		activity, attached, attention := tabActivityForState(in.sessionState, in.app, snapshots)
 		tabs = append(tabs, messages.TabInfo{
-			SessionID:      id,
-			Title:          title,
-			IsActive:       id == s.activeID,
-			IsRunning:      sessionStateRunning(runner.sessionState),
+			SessionID:      in.id,
+			Title:          in.title,
+			IsActive:       in.isActive,
+			IsRunning:      sessionStateRunning(in.sessionState),
 			IsAttached:     attached,
 			Activity:       activity,
-			NeedsAttention: runner.NeedsAttn || attention || runner.projection.RecoveryUncertain(),
+			NeedsAttention: in.needsAttn || attention || in.recoveryUncertain,
 		})
 	}
 	return tabs
@@ -1018,8 +1051,10 @@ func (s *Supervisor) Count() int {
 // GetTabs returns the current tab info.
 func (s *Supervisor) GetTabs() ([]messages.TabInfo, int) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.buildTabInfoLocked(), s.activeIndexLocked()
+	inputs := s.snapshotTabInfoInputsLocked()
+	activeIdx := s.activeIndexLocked()
+	s.mu.RUnlock()
+	return buildTabInfo(inputs), activeIdx
 }
 
 // ReorderTab moves the tab at fromIdx to toIdx, shifting others accordingly.

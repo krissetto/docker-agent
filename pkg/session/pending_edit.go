@@ -156,8 +156,8 @@ func (s *SQLiteSessionStore) EditPendingUserMessage(ctx context.Context, session
 	if err != nil {
 		return err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE session_items SET message_json = ?
-		WHERE session_id = ? AND actor_turn_id = ? AND actor_pending = 1 AND actor_accepted = 1 AND input_origin = ? AND id = ?`, string(encoded), sessionID, turnID, InputOriginUser, id)
+	result, err := tx.ExecContext(ctx, `UPDATE session_items SET message_json = ?, message_role = ?, message_cost = ?
+		WHERE session_id = ? AND actor_turn_id = ? AND actor_pending = 1 AND actor_accepted = 1 AND input_origin = ? AND id = ?`, string(encoded), string(next.Message.Role), next.Message.Cost, sessionID, turnID, InputOriginUser, id)
 	if err != nil {
 		return classifySQLiteError(err)
 	}

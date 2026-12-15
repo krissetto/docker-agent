@@ -297,6 +297,25 @@ func (m *appModel) commitPaneSplit(layout splitLayout, movedSource string) {
 	m.persistPaneWorkspaceState()
 }
 
+// isPaneFocusChange reports whether switching from old to next moves focus
+// between two different pane groups in the active split workspace.
+func (m *appModel) isPaneFocusChange(old, next string) bool {
+	if old == "" || next == "" || old == next {
+		return false
+	}
+	w := m.paneWorkspaces.active
+	if w == nil {
+		return false
+	}
+	w.ensureGroups()
+	if m.paneWorkspaces.byRoute[old] != w || m.paneWorkspaces.byRoute[next] != w {
+		return false
+	}
+	oldGroup := w.groupByRoute[old]
+	nextGroup := w.groupByRoute[next]
+	return oldGroup != nil && nextGroup != nil && oldGroup != nextGroup
+}
+
 func (m *appModel) switchPaneWorkspace(old, next string) {
 	m.savePaneWorkspace(old)
 	w := &m.paneWorkspaces

@@ -150,6 +150,8 @@ func (m *model) SetShellBackgroundProcesses(sessionID string, processes []tools.
 			commands = append(commands, resumer.ResumeAnimation())
 		}
 	})
+	m.hasAuthoritativeRunningBackground = true
+	m.backgroundRunningTrackedLen = -1 // force index refresh on next syncBackgroundOutput
 	commands = append(commands, m.syncBackgroundOutput())
 	return tea.Batch(commands...)
 }
@@ -237,7 +239,24 @@ func (m *model) backgroundCardVisible(i int, msg *types.Message, view layout.Mod
 	return start < m.scrollOffset+m.height && start+rows > m.scrollOffset
 }
 
+func (m *model) rebuildBackgroundRunningIndices() {
+	m.backgroundRunningIndices = m.backgroundRunningIndices[:0]
+	seen := make(map[int]struct{})
+	m.shellCards(func(i int, msg *types.Message, _ layout.Model) {
+		if msg.Background != nil && msg.Background.Authoritative && msg.Background.State == tools.BackgroundProcessRunning {
+			if _, ok := seen[i]; !ok {
+				seen[i] = struct{}{}
+				m.backgroundRunningIndices = append(m.backgroundRunningIndices, i)
+			}
+		}
+	})
+	m.backgroundRunningTrackedLen = len(m.messages)
+}
+
 func (m *model) syncBackgroundOutput() tea.Cmd {
+	if !m.hasAuthoritativeRunningBackground && len(m.backgroundWatching) == 0 && (m.backgroundInterest == nil || len(m.backgroundInterest.ids) == 0) {
+		return nil
+	}
 	if m.backgroundWatching == nil {
 		m.backgroundWatching = make(map[string]bool)
 	}
@@ -247,10 +266,17 @@ func (m *model) syncBackgroundOutput() tea.Cmd {
 	var commands []tea.Cmd
 	var ids []string
 	watching := make(map[string]bool)
-	m.shellCards(func(i int, msg *types.Message, view layout.Model) {
+	if m.backgroundRunningTrackedLen != len(m.messages) {
+		m.rebuildBackgroundRunningIndices()
+	}
+	hasRunning := false
+	visitCard := func(i int, msg *types.Message, view layout.Model) {
 		bg := msg.Background
 		if bg == nil {
 			return
+		}
+		if bg.Authoritative && bg.State == tools.BackgroundProcessRunning {
+			hasRunning = true
 		}
 		visible := bg.Authoritative && bg.State == tools.BackgroundProcessRunning && m.HasUniqueToolCall(msg.ToolCall.ID) && !m.HasAmbiguousShellBackgroundProcess(bg.ProcessID) && m.backgroundCardVisible(i, msg, view)
 		if visible {
@@ -262,7 +288,23 @@ func (m *model) syncBackgroundOutput() tea.Cmd {
 			return
 		}
 		commands = append(commands, m.fetchBackgroundOutput(bg.ProcessID))
-	})
+	}
+	for _, i := range m.backgroundRunningIndices {
+		if i < 0 || i >= len(m.messages) || i >= len(m.views) {
+			continue
+		}
+		msg := m.messages[i]
+		if msg.Type == types.MessageTypeToolCall {
+			visitCard(i, msg, m.views[i])
+		}
+		if block, ok := m.views[i].(*reasoningblock.Model); ok {
+			block.ToolCards(func(msg *types.Message, view layout.Model) { visitCard(i, msg, view) })
+		}
+	}
+	m.hasAuthoritativeRunningBackground = hasRunning
+	if !hasRunning {
+		m.backgroundRunningIndices = m.backgroundRunningIndices[:0]
+	}
 	m.backgroundWatching = watching
 	slices.Sort(ids)
 	var interest tea.Cmd

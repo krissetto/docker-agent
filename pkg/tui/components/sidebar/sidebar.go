@@ -707,10 +707,27 @@ func (m *model) invalidateAnimation() {
 	m.visualGeneration++
 }
 
+// invalidateTokenUsage marks the render cache dirty for token/cost updates
+// without discarding preparedTrees or treeCountsValid, which do not depend on
+// token usage.
+func (m *model) invalidateTokenUsage() {
+	m.hoverOnlyDirty = false
+	m.cacheInvalidations++
+	m.cacheDirty = true
+	m.layoutDirty = true
+	m.visualGeneration++
+	m.sectionCache = nil
+	m.reconcileDirty = true
+}
+
 func (m *model) SetTokenUsage(event *runtime.TokenUsageEvent) {
 	if event == nil || event.Usage == nil || event.SessionID == "" || event.AgentName == "" {
 		return
 	}
+
+	wasUsageReady := m.usageReady
+	wasSessionHasContent := m.sessionHasContent
+	_, sessionKnown := m.sessionUsage[event.SessionID]
 
 	// Store/replace by session ID (each event has cumulative totals for that session)
 	usage := *event.Usage
@@ -741,7 +758,11 @@ func (m *model) SetTokenUsage(event *runtime.TokenUsageEvent) {
 
 	// Mark session as having content once we receive token usage
 	m.sessionHasContent = true
-	m.invalidateCache()
+	if !wasUsageReady || !wasSessionHasContent || !sessionKnown {
+		m.invalidateCache()
+	} else {
+		m.invalidateTokenUsage()
+	}
 }
 
 func (m *model) SetTodos(result *tools.ToolCallResult) error {
@@ -1123,13 +1144,19 @@ func (m *model) SetSubagentTree(snapshot subagent.Snapshot) tea.Cmd {
 			m.invalidateCache()
 		}
 	}
-	nodes := sortSubagentNodes(m.rootedChildren(snapshot))
+	var children []subagent.NodeSnapshot
+	if found {
+		children = root.Children
+	} else {
+		children = m.rootedChildren(snapshot)
+	}
+	nodes := sortSubagentNodes(children)
 	if !sameSubagentNodes(m.subagentNodes, nodes) {
 		m.subagentNodes = nodes
 		m.invalidateCache()
+		m.pruneCollapsedBranches()
+		m.syncDefaultBranchExpansion()
 	}
-	m.pruneCollapsedBranches()
-	m.syncDefaultBranchExpansion()
 	return m.syncSubagentSpinner()
 }
 

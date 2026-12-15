@@ -201,11 +201,17 @@ func TestSessionByIDUsesMetadataButSnapshotPreservesHistory(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, snapshot.Messages, 3)
 	require.NotNil(t, snapshot.Messages[0].SubSession)
-	assert.Len(t, snapshot.Messages[0].SubSession.Messages, 10)
-	snapshot.Messages[0].SubSession.Messages[0].Message.Message.Content = "mutated"
-	again, err := handle.Snapshot(t.Context())
+	assert.Equal(t, "child-0", snapshot.Messages[0].SubSession.ID)
+	assert.Empty(t, snapshot.Messages[0].SubSession.Messages, "root own-history restore keeps ID-only child references")
+	childHandle, err := view.SessionByID("child-0")
 	require.NoError(t, err)
-	assert.Equal(t, "retained own history", again.Messages[0].SubSession.Messages[0].Message.Message.Content)
+	childSnapshot, err := childHandle.Snapshot(t.Context())
+	require.NoError(t, err)
+	require.Len(t, childSnapshot.Messages, 10)
+	childSnapshot.Messages[0].Message.Message.Content = "mutated"
+	again, err := childHandle.Snapshot(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "retained own history", again.Messages[0].Message.Message.Content)
 }
 
 func TestResidentSessionViewCommitsFreshUntrackedRoot(t *testing.T) {

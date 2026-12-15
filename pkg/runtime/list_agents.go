@@ -207,7 +207,7 @@ func (r *LocalRuntime) sessionTitle(ctx context.Context, sessionID string, curre
 	}
 	if r.sessionDrivers != nil {
 		if driver, ok := r.sessionDrivers.Lookup(sessionID); ok {
-			if live := driver.session(); live != nil {
+			if live := driver.sessionMeta(); live != nil {
 				return live.TitleSnapshot()
 			}
 		}
@@ -423,11 +423,39 @@ func (m *subagentManager) canMessageTarget(ctx context.Context, sess *session.Se
 		m.mu.Unlock()
 		return ok
 	}
-	all, self, _, err := m.listRootTree(ctx, sess)
-	if err != nil || target == string(self) {
+	self, _ := m.sessionIdentity(sess.ID)
+	if target == string(self) {
 		return false
 	}
-	return slices.ContainsFunc(all, func(item listedLiveAgent) bool { return item.ID == target && item.State != subagent.NodeStopped })
+	m.mu.Lock()
+	root := m.rootSessionLocked(sess.ID)
+	rec := m.children[subagent.NodeID(target)]
+	if rec != nil {
+		sameRoot := rec.durable.RootSessionID == root || m.rootSessionLocked(rec.sessionID) == root
+		ok := sameRoot && rec.durable.Node.State != subagent.NodeStopped && !m.sessionStoppingLocked(rec.sessionID)
+		if node, live := m.tree.Node(subagent.NodeID(target)); live && node.State == subagent.NodeStopped {
+			ok = false
+		}
+		m.mu.Unlock()
+		return ok
+	}
+	// Also check if target is the root node itself (which is in m.sessions, not m.children).
+	if rootState := m.sessions[root]; rootState != nil && string(rootState.node) == target {
+		m.mu.Unlock()
+		if node, live := m.tree.Node(rootState.node); live {
+			return node.State != subagent.NodeStopped
+		}
+		return true
+	}
+	m.mu.Unlock()
+	if m.r.sessionStore != nil {
+		if reader, ok := m.r.sessionStore.(session.ChildRecordReader); ok {
+			if durable, err := reader.LoadChild(ctx, target); err == nil {
+				return durable.RootSessionID == root && durable.Node.State != subagent.NodeStopped
+			}
+		}
+	}
+	return false
 }
 
 // listDirectChildren returns a bounded page of live direct child instances.
@@ -435,23 +463,24 @@ func (m *subagentManager) listDirectChildren(parentSessionID, cursor string, lim
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	children := make([]listedLiveAgent, 0)
-	for id, rec := range m.children {
-		if rec.parentSession != parentSessionID || rec.durable.Node.State == subagent.NodeStopped {
-			continue
+	m.forEachDirectChildLocked(parentSessionID, func(id subagent.NodeID, rec *childRecord) bool {
+		if rec.durable.Node.State == subagent.NodeStopped {
+			return true
 		}
 		node := rec.durable.Node
 		if live, ok := m.tree.Node(id); ok {
 			node = live
 		}
 		if node.State == subagent.NodeStopped {
-			continue
+			return true
 		}
 		messageable := node.State != subagent.NodeStopped
 		children = append(children, listedLiveAgent{
 			ID: string(id), Agent: node.Agent, Name: node.DisplayName(), ParentID: string(node.Parent),
 			State: node.State, Messageable: &messageable, sessionID: node.SessionID,
 		})
-	}
+		return true
+	})
 	slices.SortFunc(children, func(a, b listedLiveAgent) int { return strings.Compare(a.ID, b.ID) })
 	if cursor != "" {
 		if len(cursor) != 5 {

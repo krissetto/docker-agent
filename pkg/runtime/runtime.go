@@ -1675,12 +1675,19 @@ func getAgentModelID(ctx context.Context, a *agent.Agent) modelsdev.ID {
 // for any active fallback cooldown. During a cooldown period, this returns the fallback
 // model ID instead of the configured primary model, so the UI reflects the actual model in use.
 func (r *LocalRuntime) getEffectiveModelID(ctx context.Context, a *agent.Agent) modelsdev.ID {
+	return r.getEffectiveModelIDWithProvider(ctx, a, nil)
+}
+
+func (r *LocalRuntime) getEffectiveModelIDWithProvider(ctx context.Context, a *agent.Agent, model provider.Provider) modelsdev.ID {
 	cooldownState := r.fallback.cooldowns.Get(a.Name())
 	if cooldownState != nil {
 		fallbacks := a.FallbackModels()
 		if cooldownState.fallbackIndex >= 0 && cooldownState.fallbackIndex < len(fallbacks) {
 			return fallbacks[cooldownState.fallbackIndex].ID()
 		}
+	}
+	if model != nil {
+		return model.ID()
 	}
 	return getAgentModelID(ctx, a)
 }
@@ -2070,14 +2077,15 @@ func (r *LocalRuntime) OnBackgroundEvent(func(Event)) {}
 // aborted (e.g. the context was cancelled). Shared by EmitStartupInfo and
 // EmitAgentInfo so both render identical model labels.
 func (r *LocalRuntime) emitAgentAndTeamInfo(ctx context.Context, a *agent.Agent, send func(Event) bool) bool {
-	modelID := r.getEffectiveModelID(ctx, a)
+	model := a.Model(ctx)
+	modelID := r.getEffectiveModelIDWithProvider(ctx, a, model)
 	modelLabel := modelID.String()
-	contextLimit := r.contextLimitForAgentModel(ctx, a, modelID)
+	contextLimit := r.contextLimitForAgentProvider(ctx, a, model, modelID)
 	var compactionModel string
 	var primaryLimit int64
 	if a.CompactionModel() != nil {
 		var compactionLimit int64
-		compactionModel, primaryLimit, compactionLimit = r.compactionCapAttribution(ctx, a, modelID)
+		compactionModel, primaryLimit, compactionLimit = r.compactionCapAttributionWithModel(ctx, a, model, modelID)
 		if !compactionCaps(primaryLimit, compactionLimit) {
 			compactionModel, primaryLimit = "", 0
 		}
@@ -2105,7 +2113,14 @@ func (r *LocalRuntime) contextLimitForAgentModel(ctx context.Context, a *agent.A
 	if a == nil || modelID.IsZero() {
 		return 0
 	}
-	return r.effectiveContextLimit(ctx, a, r.resolveContextLimit(ctx, a.Model(ctx), modelID))
+	return r.contextLimitForAgentProvider(ctx, a, a.Model(ctx), modelID)
+}
+
+func (r *LocalRuntime) contextLimitForAgentProvider(ctx context.Context, a *agent.Agent, model provider.Provider, modelID modelsdev.ID) int64 {
+	if a == nil || modelID.IsZero() {
+		return 0
+	}
+	return r.effectiveContextLimit(ctx, a, r.resolveContextLimit(ctx, model, modelID))
 }
 
 // EmitAgentInfo implements [Runtime.EmitAgentInfo]: it refreshes the agent and

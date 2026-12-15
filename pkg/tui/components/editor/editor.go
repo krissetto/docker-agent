@@ -152,6 +152,11 @@ type editor struct {
 	textarea                      *Input
 	occupancy                     textOccupancyCache
 	hist                          *history.History
+	histMatchPrefix               string
+	histMatchResult               string
+	histMatchLen                  int
+	histMatchLast                 string
+	histMatchValid                bool
 	width                         int
 	height                        int
 	viewportWidth, viewportHeight int
@@ -477,7 +482,29 @@ func (e *editor) refreshSuggestion() {
 	}
 
 	// Only show a suggestion when history has a longer match.
-	match := e.hist.LatestMatch(current)
+	// Reuse the previous lookup when extending the same prefix against an unchanged history.
+	var match string
+	histLen := len(e.hist.Messages)
+	var histLast string
+	if histLen > 0 {
+		histLast = e.hist.Messages[histLen-1]
+	}
+	if e.histMatchValid && e.histMatchLen == histLen && e.histMatchLast == histLast && strings.HasPrefix(current, e.histMatchPrefix) {
+		if e.histMatchResult == "" {
+			return
+		}
+		if strings.HasPrefix(e.histMatchResult, current) && len(e.histMatchResult) > len(current) {
+			match = e.histMatchResult
+		}
+	}
+	if match == "" {
+		match = e.hist.LatestMatch(current)
+		e.histMatchPrefix = current
+		e.histMatchResult = match
+		e.histMatchLen = histLen
+		e.histMatchLast = histLast
+		e.histMatchValid = true
+	}
 	if len(match) <= len(current) {
 		return
 	}
@@ -931,11 +958,14 @@ func (e *editor) Update(msg tea.Msg) (layout.Model, tea.Cmd) {
 			e.pendingFileRef = currentWord
 		}
 
-		if key.Matches(keyMsg, core.UIKeys.Toggle) {
+		if key.Matches(keyMsg, core.UIKeys.Toggle) && e.currentCompletion != nil && e.argumentPrefix == "" {
 			e.currentCompletion = nil
+			e.completionWord = ""
+			e.clearSuggestion()
+			cmds = append(cmds, core.CmdHandler(completion.CloseMsg{}))
+		} else {
+			cmds = append(cmds, e.updateCompletionQuery())
 		}
-
-		cmds = append(cmds, e.updateCompletionQuery())
 	}
 
 	e.refreshSuggestion()
@@ -1002,6 +1032,11 @@ func (e *editor) updateCompletionQuery() tea.Cmd {
 		return queryCmd
 	}
 
+	if e.currentCompletion == nil {
+		e.completionWord = ""
+		return nil
+	}
+	e.currentCompletion = nil
 	e.completionWord = ""
 	e.clearSuggestion()
 	return core.CmdHandler(completion.CloseMsg{})
@@ -1880,6 +1915,10 @@ func (e *editor) removeLastNAttachments(n int) {
 
 func (e *editor) updateAttachmentBanner() {
 	if e.banner == nil {
+		return
+	}
+	if len(e.attachments) == 0 && len(e.banner.attachments) == 0 {
+		e.updateTextareaHeight()
 		return
 	}
 

@@ -3,6 +3,7 @@ package runtime
 import (
 	"cmp"
 	"context"
+	"maps"
 	"errors"
 	"reflect"
 	"slices"
@@ -1814,7 +1815,7 @@ func (d *sessionDriver) attachThenRun(ctx context.Context) <-chan Event {
 				if !drainEvents(events) {
 					return
 				}
-				if !seenLiveStop && !emit(StreamStopped(d.sessionID(), d.session().AgentName, "normal")) {
+				if !seenLiveStop && !emit(StreamStopped(d.sessionID(), d.AgentName(), "normal")) {
 					return
 				}
 				if runCtx, generation, ok := d.tryStart(ctx); ok {
@@ -2494,6 +2495,59 @@ func (d *sessionDriver) session() *session.Session {
 		return nil
 	}
 	return d.sess.Clone()
+}
+
+// sessionMeta returns a lightweight metadata-only snapshot of d.sess without
+// deep-copying Messages or SubagentTree. Use for capability, routing, safety,
+// and environment lookups that do not need full message history.
+func (d *sessionDriver) sessionMeta() *session.Session {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return sessionMetadataSnapshot(d.sess)
+}
+
+func sessionMetadataSnapshot(s *session.Session) *session.Session {
+	if s == nil {
+		return nil
+	}
+	approved, policy, perms := s.SafetySettings()
+	return &session.Session{
+		ID:                      s.ID,
+		Origin:                  s.Origin,
+		InputID:                 s.InputID,
+		Title:                   s.Title,
+		CreatedAt:               s.CreatedAt,
+		ToolsApproved:           approved,
+		SafetyPolicy:            policy,
+		PriorSafetyPolicy:       s.PriorSafetyPolicy,
+		NonInteractive:          s.NonInteractive,
+		HideToolResults:         s.HideToolResults,
+		WorkingDir:              s.WorkingDir,
+		SendUserMessage:         s.SendUserMessage,
+		MaxIterations:           s.MaxIterations,
+		MaxConsecutiveToolCalls: s.MaxConsecutiveToolCalls,
+		MaxOldToolCallTokens:    s.MaxOldToolCallTokens,
+		MaxToolResultTokens:     s.MaxToolResultTokens,
+		Starred:                 s.Starred,
+		InputTokens:             s.InputTokens,
+		OutputTokens:            s.OutputTokens,
+		Cost:                    s.Cost,
+		Permissions:             perms,
+		Attributes:              s.AttributesSnapshot(),
+		AgentModelOverrides:     maps.Clone(s.AgentModelOverrides),
+		AgentThinkingLevels:     maps.Clone(s.AgentThinkingLevels),
+		CustomModelsUsed:        slices.Clone(s.CustomModelsUsed),
+		AttachedFiles:           slices.Clone(s.AttachedFiles),
+		ExcludedTools:           slices.Clone(s.ExcludedTools),
+		AllowedTools:            slices.Clone(s.AllowedTools),
+		ExtraToolSets:           slices.Clone(s.ExtraToolSets),
+		DisableStructuredOutput: s.DisableStructuredOutput,
+		AgentName:               s.AgentName,
+		AgentID:                 s.AgentID,
+		ParentID:                s.ParentID,
+		DelegationLineage:       slices.Clone(s.DelegationLineage),
+		AsyncSubagent:           s.AsyncSubagent,
+	}
 }
 
 func (d *sessionDriver) sessionIDLocked() string {

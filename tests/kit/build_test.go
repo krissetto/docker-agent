@@ -79,3 +79,22 @@ func TestKitDockerfileACPEntrypointAndDefaults(t *testing.T) {
 		assert.Contains(t, dockerfile, want)
 	}
 }
+
+func TestKitDefaultDevelopmentTools(t *testing.T) {
+	raw, err := os.ReadFile(kitPath(t, "async-agent.dockerfile"))
+	require.NoError(t, err)
+	stages, runtime, ok := strings.Cut(string(raw), " AS runtime\n")
+	require.True(t, ok)
+	// Runtime toolchains must be built for the sandbox, not the Buildx host.
+	assert.Contains(t, stages, "\nFROM golang:${GO_VERSION}-trixie AS go-tools\n")
+	assert.Contains(t, stages, "\nFROM python:${PYTHON_VERSION}-slim-trixie AS python-tools\n")
+	assert.Contains(t, stages, "\nFROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv-tools\n")
+	for _, want := range []string{
+		"COPY --from=uv-tools /uv /uvx /usr/local/bin/", "uv --version", "uvx --version",
+		"gcc libc6-dev", "COPY --from=go-tools /usr/local/go/ /usr/local/go/",
+		"COPY --from=python-tools /usr/local/ /usr/local/", "/usr/local/go/bin:/usr/local/bin:",
+		"go env GOVERSION", "python3 --version", "python3 -m pip --version", "gcc -x c",
+	} {
+		assert.Contains(t, runtime, want)
+	}
+}

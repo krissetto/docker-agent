@@ -45,6 +45,8 @@ type subagentManager struct {
 	pendingStops      map[subagent.NodeID][]session.ChildCommit
 	sessions          map[string]*sessionSubagents
 	children          map[subagent.NodeID]*childRecord
+	sessionToNode     map[string]subagent.NodeID
+	childrenByParent  map[string]map[subagent.NodeID]*childRecord
 
 	transitionMu sync.Mutex
 	transitions  map[string]*lifecycleTransition
@@ -97,8 +99,10 @@ func newSubagentManager(r *LocalRuntime) *subagentManager {
 		tree:     subagent.NewTree(),
 		ctx:      ctx,
 		cancel:   cancel,
-		sessions: map[string]*sessionSubagents{},
-		children: map[subagent.NodeID]*childRecord{},
+		sessions:         map[string]*sessionSubagents{},
+		children:         map[subagent.NodeID]*childRecord{},
+		sessionToNode:    map[string]subagent.NodeID{},
+		childrenByParent: map[string]map[subagent.NodeID]*childRecord{},
 	}
 }
 
@@ -593,7 +597,7 @@ func (m *subagentManager) admitChildAttempt(ctx context.Context, parent, child *
 		if err := m.tree.Add(node); err != nil {
 			return err
 		}
-		m.children[id] = rec
+		m.putChildLocked(id, rec)
 		m.sessions[child.ID] = &sessionSubagents{node: id}
 		return nil
 	})
@@ -727,21 +731,113 @@ func (m *subagentManager) rootSessionLockedSafe(sessionID string) string {
 	return m.rootSessionLocked(sessionID)
 }
 
+// putChildLocked inserts or replaces a child record while keeping sessionToNode
+// and childrenByParent indexes strictly consistent. Caller holds m.mu.
+func (m *subagentManager) putChildLocked(id subagent.NodeID, rec *childRecord) {
+	if old := m.children[id]; old != nil {
+		if old.sessionID != "" && m.sessionToNode[old.sessionID] == id {
+			delete(m.sessionToNode, old.sessionID)
+		}
+		if byParent := m.childrenByParent[old.parentSession]; byParent != nil {
+			delete(byParent, id)
+			if len(byParent) == 0 {
+				delete(m.childrenByParent, old.parentSession)
+			}
+		}
+	}
+	if m.children == nil {
+		m.children = make(map[subagent.NodeID]*childRecord)
+	}
+	m.children[id] = rec
+	if rec == nil {
+		return
+	}
+	if rec.sessionID != "" {
+		if m.sessionToNode == nil {
+			m.sessionToNode = make(map[string]subagent.NodeID)
+		}
+		m.sessionToNode[rec.sessionID] = id
+	}
+	if m.childrenByParent == nil {
+		m.childrenByParent = make(map[string]map[subagent.NodeID]*childRecord)
+	}
+	byParent := m.childrenByParent[rec.parentSession]
+	if byParent == nil {
+		byParent = make(map[subagent.NodeID]*childRecord)
+		m.childrenByParent[rec.parentSession] = byParent
+	}
+	byParent[id] = rec
+}
+
+// deleteChildLocked removes a child record and cleans up its indexes. Caller holds m.mu.
+func (m *subagentManager) deleteChildLocked(id subagent.NodeID) {
+	old := m.children[id]
+	if old == nil {
+		return
+	}
+	delete(m.children, id)
+	if old.sessionID != "" && m.sessionToNode[old.sessionID] == id {
+		delete(m.sessionToNode, old.sessionID)
+	}
+	if byParent := m.childrenByParent[old.parentSession]; byParent != nil {
+		delete(byParent, id)
+		if len(byParent) == 0 {
+			delete(m.childrenByParent, old.parentSession)
+		}
+	}
+}
+
+// lookupNodeBySessionLocked resolves a child session ID in O(1) via
+// sessionToNode, falling back to a scan only if m.children was mutated directly
+// outside putChildLocked (e.g. in white-box tests). Caller holds m.mu.
+// forEachDirectChildLocked iterates direct children of parentSessionID in
+// O(direct children) via childrenByParent, falling back to a scan only if
+// m.children was mutated directly outside putChildLocked (e.g. in white-box tests).
+// Caller holds m.mu.
+func (m *subagentManager) forEachDirectChildLocked(parentSessionID string, fn func(subagent.NodeID, *childRecord) bool) {
+	if len(m.sessionToNode) == len(m.children) {
+		for id, rec := range m.childrenByParent[parentSessionID] {
+			if !fn(id, rec) {
+				return
+			}
+		}
+		return
+	}
+	for id, rec := range m.children {
+		if rec != nil && rec.parentSession == parentSessionID {
+			if !fn(id, rec) {
+				return
+			}
+		}
+	}
+}
+
+func (m *subagentManager) lookupNodeBySessionLocked(sessionID string) (subagent.NodeID, *childRecord, bool) {
+	if id, ok := m.sessionToNode[sessionID]; ok {
+		if rec := m.children[id]; rec != nil && rec.sessionID == sessionID {
+			return id, rec, true
+		}
+	}
+	if len(m.sessionToNode) == len(m.children) {
+		return "", nil, false
+	}
+	for id, rec := range m.children {
+		if rec != nil && rec.sessionID == sessionID {
+			return id, rec, true
+		}
+	}
+	return "", nil, false
+}
+
 func (m *subagentManager) rootSessionLocked(sessionID string) string {
 	seen := map[string]bool{}
 	for sessionID != "" && !seen[sessionID] {
 		seen[sessionID] = true
-		parent := ""
-		for _, rec := range m.children {
-			if rec.sessionID == sessionID {
-				parent = rec.parentSession
-				break
-			}
-		}
-		if parent == "" {
+		_, rec, ok := m.lookupNodeBySessionLocked(sessionID)
+		if !ok || rec.parentSession == "" {
 			return sessionID
 		}
-		sessionID = parent
+		sessionID = rec.parentSession
 	}
 	return sessionID
 }
@@ -751,18 +847,12 @@ func (m *subagentManager) sessionDepthLocked(sessionID string) int {
 	seen := map[string]bool{}
 	for sessionID != "" && !seen[sessionID] {
 		seen[sessionID] = true
-		parent := ""
-		for _, rec := range m.children {
-			if rec.sessionID == sessionID {
-				parent = rec.parentSession
-				break
-			}
-		}
-		if parent == "" {
+		_, rec, ok := m.lookupNodeBySessionLocked(sessionID)
+		if !ok || rec.parentSession == "" {
 			return depth
 		}
 		depth++
-		sessionID = parent
+		sessionID = rec.parentSession
 	}
 	return depth
 }
@@ -954,11 +1044,10 @@ func (m *subagentManager) stopChildAuthorized(ctx context.Context, parentID stri
 	var collect func(*childRecord)
 	collect = func(rec *childRecord) {
 		stopped = append(stopped, rec)
-		for _, child := range m.children {
-			if child.parentSession == rec.sessionID {
-				collect(child)
-			}
-		}
+		m.forEachDirectChildLocked(rec.sessionID, func(_ subagent.NodeID, child *childRecord) bool {
+			collect(child)
+			return true
+		})
 	}
 	collect(rec)
 	if _, retry := m.pendingStops[id]; !retry {
@@ -1062,6 +1151,15 @@ func (m *subagentManager) stopChildAuthorized(ctx context.Context, parentID stri
 		case <-d.Done():
 		case <-ctx.Done():
 			return "", ctx.Err()
+		}
+		d.evictHistoryIfPersisted()
+		if m.r.sessionEvents != nil {
+			m.r.sessionEvents.ClearReplay(child.sessionID)
+		}
+		if m.r.sessionStore != nil {
+			m.mu.Lock()
+			child.session = nil
+			m.mu.Unlock()
 		}
 		d.mu.Lock()
 		settling, generation, runErr := d.settling(), d.generation, d.completionRunErr
@@ -1205,12 +1303,8 @@ func systemInfo(body string) string {
 func (m *subagentManager) nodeForSession(sessionID string) (subagent.NodeID, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for id, rec := range m.children {
-		if rec.sessionID == sessionID {
-			return id, true
-		}
-	}
-	return "", false
+	id, _, ok := m.lookupNodeBySessionLocked(sessionID)
+	return id, ok
 }
 
 // ensureChildDriver lazily rebuilds an evicted persistent child's driver. The
@@ -1527,12 +1621,10 @@ func (m *subagentManager) hasRunningSubagents(sessionID string) bool {
 
 // hasRunningSubagentsLocked is recursive; caller holds m.mu.
 func (m *subagentManager) hasRunningSubagentsLocked(sessionID string) bool {
-	for _, rec := range m.children {
+	found := false
+	m.forEachDirectChildLocked(sessionID, func(_ subagent.NodeID, rec *childRecord) bool {
 		if rec.durable.Node.State == subagent.NodeStopped {
-			continue
-		}
-		if rec.parentSession != sessionID {
-			continue
+			return true
 		}
 		if m.r.sessionDrivers != nil {
 			if d, ok := m.r.sessionDrivers.Lookup(rec.sessionID); ok {
@@ -1540,15 +1632,18 @@ func (m *subagentManager) hasRunningSubagentsLocked(sessionID string) bool {
 				active := d.running() || d.starting() || d.settling() || len(d.pending) != 0 || d.backgroundWorks != 0 || d.deferredCompletionReportTurnID != ""
 				d.mu.Unlock()
 				if active {
-					return true
+					found = true
+					return false
 				}
 			}
 		}
 		if rec.sessionID != "" && m.hasRunningSubagentsLocked(rec.sessionID) {
-			return true
+			found = true
+			return false
 		}
-	}
-	return false
+		return true
+	})
+	return found
 }
 
 // readChild returns a snapshot of a direct subagent of parentID. It errors when
@@ -1590,7 +1685,9 @@ func (m *subagentManager) Read(id subagent.NodeID) (childRead, bool) {
 	snapshot := childRead{childRecord: *rec, state: rec.durable.Node.State, result: rec.durable.Result, errMsg: rec.durable.Node.Error}
 	m.mu.Unlock()
 	if d, ok := m.r.sessionDrivers.Lookup(snapshot.sessionID); ok {
-		snapshot.session = d.session()
+		if err := d.ensureHistory(m.r.lifetime()); err == nil {
+			snapshot.session = d.session()
+		}
 		if snapshot.state != subagent.NodeStopped {
 			d.mu.Lock()
 			if d.starting() {
@@ -1618,13 +1715,14 @@ func (m *subagentManager) deleteSession(ctx context.Context, sessionID string) e
 	for len(pending) != 0 {
 		parentID := pending[0]
 		pending = pending[1:]
-		for _, rec := range m.children {
-			if rec.parentSession == parentID && !deleting[rec.sessionID] {
+		m.forEachDirectChildLocked(parentID, func(_ subagent.NodeID, rec *childRecord) bool {
+			if !deleting[rec.sessionID] {
 				deleting[rec.sessionID] = true
 				pending = append(pending, rec.sessionID)
 				stopped = append(stopped, rec)
 			}
-		}
+			return true
+		})
 	}
 	for id, rec := range m.children {
 		if deleting[rec.sessionID] {
@@ -1680,7 +1778,7 @@ func (m *subagentManager) deleteSession(ctx context.Context, sessionID string) e
 			targetNode = id
 		}
 		if deleting[rec.sessionID] {
-			delete(m.children, id)
+			m.deleteChildLocked(id)
 		}
 	}
 	// Descendants precede ancestors in removal; tree is only a projection.
@@ -1808,21 +1906,28 @@ func (m *subagentManager) setAttention(sessionID, waitingOn, attentionID string)
 			}
 		}
 	}
+	changed := false
 	if id != "" {
-		_ = m.tree.Update(id, func(n *subagent.Node) {
-			if n.State == subagent.NodeStopped {
-				n.NeedsAttention, n.WaitingOn, n.AttentionID = false, "", ""
-				return
+		if current, ok := m.tree.Node(id); ok {
+			nextNeeds, nextWaiting, nextAttention := current.NeedsAttention, current.WaitingOn, current.AttentionID
+			switch current.State {
+			case subagent.NodeStopped:
+				nextNeeds, nextWaiting, nextAttention = false, "", ""
+			case subagent.NodeFailed:
+				nextNeeds, nextWaiting = true, "failed"
+			default:
+				nextWaiting, nextNeeds, nextAttention = waitingOn, waitingOn != "", attentionID
 			}
-			if n.State == subagent.NodeFailed {
-				n.NeedsAttention, n.WaitingOn = true, "failed"
-				return
+			if nextNeeds != current.NeedsAttention || nextWaiting != current.WaitingOn || nextAttention != current.AttentionID {
+				changed = true
+				_ = m.tree.Update(id, func(n *subagent.Node) {
+					n.NeedsAttention, n.WaitingOn, n.AttentionID = nextNeeds, nextWaiting, nextAttention
+				})
 			}
-			n.WaitingOn, n.NeedsAttention, n.AttentionID = waitingOn, waitingOn != "", attentionID
-		})
+		}
 	}
 	m.mu.Unlock()
-	if id != "" {
+	if changed {
 		m.persistSnapshot()
 	}
 }

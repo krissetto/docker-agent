@@ -103,7 +103,7 @@ func (m *appModel) beginPaneHydration(source, destination, target string, edge s
 	// SQLiteSessionStore reads through concurrency-safe database/sql. Capture
 	// store and ID, never read mutable root fields from this command goroutine.
 	load := func() tea.Msg {
-		sess, err := store.GetSession(ctx, tx.persisted)
+		sess, err := readSessionOwnHistory(ctx, store, tx.persisted)
 		return paneHydratedMsg{transaction: tx, session: sess, err: err}
 	}
 	m.viewCacheValid = false

@@ -258,8 +258,8 @@ func TestSessionViewAncestryAtCapacityPreservesArchivedChildBeyondSpawnDepth(t *
 	}
 	assert.Len(t, store.metadataReads, count+1, "ancestry metadata and canonical root identity are read without transcripts")
 	assert.Equal(t, chain[0].ID, store.metadataReads[count], "the root is revalidated after ancestry discovery")
-	assert.Len(t, store.ownHistoryReads, count, "selected child and descendant preflight read own histories without recursing")
-	assert.Len(t, store.reads, count+2, "metadata ancestry and root identity/history remain bounded without recursive descendant reads")
+	assert.Len(t, store.ownHistoryReads, count+1, "selected child, root, and descendant preflight read own histories without recursing")
+	assert.Len(t, store.reads, count+1, "metadata ancestry and root identity remain bounded without recursive GetSession reads")
 	prepared.Abort()
 	assertAncestryViewUnpublished(t, rt, store, before)
 	records, err := store.LoadChildren(t.Context(), chain[0].ID)
@@ -350,7 +350,11 @@ func TestSessionViewTreeHydrationBudgetCountsStoppedHistoryBeforePreflight(t *te
 			for _, childID := range store.ids[1:] {
 				assert.NotContains(t, store.reads, childID, "tree budget rejects before loading child transcripts")
 			}
-			assert.Empty(t, store.ownHistoryReads)
+			if tc.limit == 0 {
+				assert.Empty(t, store.ownHistoryReads)
+			} else {
+				assert.Equal(t, []string{root.ID}, store.ownHistoryReads, "only root own history is read before tree budget rejection")
+			}
 			assert.Equal(t, tc.childLoads, store.childLoads)
 			assertAncestryViewUnpublished(t, rt, store, before)
 			assert.Equal(t, beforeRecords, store.childRecords)

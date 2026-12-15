@@ -15,7 +15,7 @@ func (s *SQLiteSessionStore) LoadTodos(ctx context.Context, sessionID string) ([
 		return nil, ErrEmptyID
 	}
 	var data string
-	err := s.db.QueryRowContext(ctx, `SELECT todos FROM session_todos WHERE session_id = ?`, sessionID).Scan(&data)
+	err := s.reader().QueryRowContext(ctx, `SELECT todos FROM session_todos WHERE session_id = ?`, sessionID).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return []Todo{}, nil
 	}

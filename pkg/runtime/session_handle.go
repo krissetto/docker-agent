@@ -266,7 +266,7 @@ func (r *LocalRuntime) teamForCreation() (*team.Team, func(), error) {
 func (v *localSessionRuntimeView) InspectSessionTree(ctx context.Context, rootSessionID string) (*subagent.Snapshot, error) {
 	if handle, err := v.runtime.SessionByID(rootSessionID); err == nil {
 		local := handle.(*sessionHandle)
-		v.runtime.subagents.ensureRoot(local.driver.session(), local.agentName)
+		v.runtime.subagents.ensureRoot(local.driver.sessionMeta(), local.agentName)
 	}
 	if node, ok := subtreeForSession(v.runtime.subagents.tree.Snapshot(), rootSessionID); ok {
 		snapshot := subagent.Snapshot{Version: subagent.SnapshotVersion, Root: node.Node.ID, Nodes: []subagent.NodeSnapshot{node}}
@@ -641,11 +641,12 @@ func (h *sessionHandle) Todos(ctx context.Context) ([]session.Todo, error) {
 }
 
 func (h *sessionHandle) todoToolSet() *todotool.ToolSet {
-	a := h.runtime.resolveSessionAgent(h.driver.session())
+	sessMeta := h.driver.sessionMeta()
+	a := h.runtime.resolveSessionAgent(sessMeta)
 	if a != nil {
 		for _, toolset := range a.ToolSets() {
 			if todoSet, ok := tools.As[*todotool.ToolSet](toolset); ok {
-				if bound := h.runtime.todoBindingsForTeam(h.runtime.teamForSession(h.driver.session()))[todoSet]; bound != nil {
+				if bound := h.runtime.todoBindingsForTeam(h.runtime.teamForSession(sessMeta))[todoSet]; bound != nil {
 					return bound
 				}
 				return todoSet
@@ -736,7 +737,7 @@ func (h *sessionHandle) Metadata() SessionMetadata {
 	agentName, model, available, levels, current := h.metadataModelBinding()
 	modelSwitching := h.runtime.SupportsModelSwitching()
 	forkSkills := false
-	a, _ := h.runtime.teamForSession(h.driver.session()).Agent(agentName)
+	a, _ := h.runtime.teamForSession(h.driver.sessionMeta()).Agent(agentName)
 	if st := agentSkillsToolset(a); st != nil {
 		forkSkills = slices.ContainsFunc(st.Skills(), func(skill skills.Skill) bool { return skill.IsFork() })
 	}
@@ -767,7 +768,7 @@ func (h *sessionHandle) metadataModelBinding() (string, string, []string, []effo
 		}
 		h.metadataMu.Unlock()
 
-		opCtx, releaseEnvironment, captureErr := h.runtime.captureEnvironmentForOperation(context.Background(), h.driver.session())
+		opCtx, releaseEnvironment, captureErr := h.runtime.captureEnvironmentForOperation(context.Background(), h.driver.sessionMeta())
 		var available []string
 		var levels []effort.Level
 		var current effort.Level
@@ -967,7 +968,7 @@ func (h *sessionHandle) Skills(ctx context.Context) ([]skills.Skill, error) {
 	}
 	// Read-only query: an agent without a skills toolset simply has no skills.
 	// Typed unsupported is reserved for the mutating fork operations.
-	st := agentSkillsToolset(h.runtime.resolveSessionAgent(h.driver.session()))
+	st := agentSkillsToolset(h.runtime.resolveSessionAgent(h.driver.sessionMeta()))
 	if st == nil {
 		return nil, nil
 	}
@@ -980,7 +981,7 @@ func (h *sessionHandle) ResolveSkillCommand(ctx context.Context, input string) (
 	if !strings.HasPrefix(input, "/") {
 		return "", nil
 	}
-	st := agentSkillsToolset(h.runtime.resolveSessionAgent(h.driver.session()))
+	st := agentSkillsToolset(h.runtime.resolveSessionAgent(h.driver.sessionMeta()))
 	if st == nil {
 		return "", nil
 	}
@@ -1201,7 +1202,7 @@ func (h *sessionHandle) RemoveAttachment(ctx context.Context, path string) error
 // AvailableModels returns choices decorated for the active agent's configured
 // default. Current/session-history decoration remains an App concern.
 func (h *sessionHandle) AvailableModels(ctx context.Context) []ModelChoice {
-	opCtx, release, err := h.runtime.captureEnvironmentForOperation(ctx, h.driver.session())
+	opCtx, release, err := h.runtime.captureEnvironmentForOperation(ctx, h.driver.sessionMeta())
 	if err != nil {
 		return nil
 	}
@@ -1219,7 +1220,7 @@ func (h *sessionHandle) SetModel(ctx context.Context, modelRef string) error {
 		return sessionUnsupported(h.sessionID, SessionOperationSetModel)
 	}
 	binding := h.driver.activeBinding()
-	opCtx, release, err := h.runtime.captureEnvironmentForOperation(ctx, h.driver.session())
+	opCtx, release, err := h.runtime.captureEnvironmentForOperation(ctx, h.driver.sessionMeta())
 	if err != nil {
 		return err
 	}
@@ -1246,7 +1247,7 @@ func (h *sessionHandle) RefreshModelsCatalog(ctx context.Context) error {
 }
 
 func (h *sessionHandle) ThinkingLevels(ctx context.Context) []effort.Level {
-	opCtx, release, err := h.runtime.captureEnvironmentForOperation(ctx, h.driver.session())
+	opCtx, release, err := h.runtime.captureEnvironmentForOperation(ctx, h.driver.sessionMeta())
 	if err != nil {
 		return nil
 	}
@@ -1259,7 +1260,7 @@ func (h *sessionHandle) ThinkingLevels(ctx context.Context) []effort.Level {
 }
 
 func (h *sessionHandle) CurrentThinkingLevel(ctx context.Context) effort.Level {
-	opCtx, release, err := h.runtime.captureEnvironmentForOperation(ctx, h.driver.session())
+	opCtx, release, err := h.runtime.captureEnvironmentForOperation(ctx, h.driver.sessionMeta())
 	if err != nil {
 		return ""
 	}
@@ -1275,7 +1276,7 @@ func (h *sessionHandle) CurrentThinkingLevel(ctx context.Context) effort.Level {
 // use. A harness agent's effort is session-scoped; any other agent uses its
 // bound model. The caller holds the environment for ctx.
 func (h *sessionHandle) thinkingStateFor(ctx context.Context, binding activeSessionBinding) ([]effort.Level, effort.Level, error) {
-	if tm := h.runtime.teamForContext(ctx, h.driver.session()); tm != nil {
+	if tm := h.runtime.teamForContext(ctx, h.driver.sessionMeta()); tm != nil {
 		if a, err := tm.Agent(binding.agentName); err == nil && a.HasHarness() {
 			return harnessEffortState(a, binding.harness)
 		}
@@ -1325,12 +1326,12 @@ func (h *sessionHandle) applyThinkingLevel(ctx context.Context, pick func([]effo
 		return "", sessionUnsupported(h.sessionID, SessionOperationThinkingLevel)
 	}
 	binding := h.driver.activeBinding()
-	opCtx, releaseEnvironment, err := h.runtime.captureEnvironmentForOperation(ctx, h.driver.session())
+	opCtx, releaseEnvironment, err := h.runtime.captureEnvironmentForOperation(ctx, h.driver.sessionMeta())
 	if err != nil {
 		return "", err
 	}
 	defer releaseEnvironment()
-	tm := h.runtime.teamForContext(opCtx, h.driver.session())
+	tm := h.runtime.teamForContext(opCtx, h.driver.sessionMeta())
 	if tm == nil {
 		return "", errors.New("session has no pinned team environment")
 	}
@@ -1594,7 +1595,7 @@ func (h *sessionHandle) StopSubtree(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if h.driver.session().ParentID == "" {
+	if h.driver.sessionMeta().ParentID == "" {
 		return h.stopRootTree(ctx)
 	}
 	h.runtime.subagents.mu.Lock()
@@ -1609,7 +1610,7 @@ func (h *sessionHandle) StopSubtree(ctx context.Context) error {
 	if nodeID == "" {
 		return &SessionError{Kind: SessionErrorNotFound, SessionID: h.sessionID, Operation: "stop_subtree"}
 	}
-	_, err := h.runtime.subagents.stopChildContext(ctx, h.driver.session().ParentID, nodeID)
+	_, err := h.runtime.subagents.stopChildContext(ctx, h.driver.sessionMeta().ParentID, nodeID)
 	return err
 }
 

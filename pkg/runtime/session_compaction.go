@@ -396,11 +396,18 @@ func (r *LocalRuntime) compactionCapAttribution(ctx context.Context, a *agent.Ag
 	if a == nil {
 		return "", 0, 0
 	}
+	return r.compactionCapAttributionWithModel(ctx, a, a.Model(ctx), modelID)
+}
+
+func (r *LocalRuntime) compactionCapAttributionWithModel(ctx context.Context, a *agent.Agent, model provider.Provider, modelID modelsdev.ID) (compactionModel string, primaryLimit, compactionLimit int64) {
+	if a == nil {
+		return "", 0, 0
+	}
 	cm := a.CompactionModel()
 	if cm == nil {
 		return "", 0, 0
 	}
-	return cm.ID().String(), r.resolveContextLimit(ctx, a.Model(ctx), modelID), r.compactionContextLimit(ctx, a)
+	return cm.ID().String(), r.resolveContextLimit(ctx, model, modelID), r.compactionContextLimit(ctx, a)
 }
 
 // compactionCaps reports whether a dedicated compaction model's window

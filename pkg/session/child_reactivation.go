@@ -65,7 +65,7 @@ func (s *SQLiteSessionStore) ReactivateChildWithInput(ctx context.Context, expec
 	if err != nil {
 		return record, nil, err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE child_records SET revision = ?, record = ? WHERE session_id = ? AND revision = ?`, record.Revision, string(data), record.Node.SessionID, expected.Revision)
+	result, err := tx.ExecContext(ctx, `UPDATE child_records SET revision = ?, record = ?, node_id = ? WHERE session_id = ? AND revision = ?`, record.Revision, string(data), record.Node.ID, record.Node.SessionID, expected.Revision)
 	if err != nil {
 		return record, nil, err
 	}

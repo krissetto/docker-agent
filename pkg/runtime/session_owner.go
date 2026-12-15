@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"sync"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -22,10 +23,21 @@ type sessionOwnerCommand struct {
 	state atomic.Uint32
 }
 
+type executionRefreshState struct {
+	mu          sync.Mutex
+	initialized bool
+	cursor      int
+	lastMsg     *session.Message
+	lastSummary string
+	knownTurns  map[string]bool
+	scratchLen  int
+}
+
 type executionIdentity struct {
 	driver      *sessionDriver
 	generation  uint64
 	environment *TeamEnvironmentLease
+	refresh     *executionRefreshState
 }
 
 type (
@@ -142,7 +154,7 @@ func (d *sessionDriver) executionContext(ctx context.Context, generation uint64)
 	if requireApproval {
 		ctx = toolexec.WithRequiredApproval(ctx)
 	}
-	identity := executionIdentity{driver: d, generation: generation, environment: environment}
+	identity := executionIdentity{driver: d, generation: generation, environment: environment, refresh: &executionRefreshState{}}
 	ctx = context.WithValue(tools.WithResourceOwner(ctx, d.resourceOwner), executionIdentityKey{}, identity)
 	if environment != nil {
 		ctx = context.WithValue(ctx, teamEnvironmentContextKey{}, environment.Environment())
@@ -221,38 +233,100 @@ func (d *sessionDriver) commitExecutionEvent(ctx context.Context, generation uin
 
 func refreshExecutionInput(ctx context.Context, scratch *session.Session) error {
 	identity, ok := ctx.Value(executionIdentityKey{}).(executionIdentity)
-	if !ok {
+	if !ok || identity.driver == nil {
 		return nil
 	}
-	var fresh *session.Session
+	st := identity.refresh
+	if st == nil {
+		st = &executionRefreshState{}
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	var (
+		toSync      []*session.Message
+		auxUsage    []session.AuxiliaryUsage
+		approved    bool
+		policy      session.SafetyPolicy
+		permissions *session.PermissionsConfig
+		resetKnown  bool
+	)
 	err := identity.driver.ownerCall(ctx, func() error {
 		if identity.generation != identity.driver.generation || identity.driver.sess == nil {
 			return ErrSessionStopped
 		}
-		fresh = identity.driver.sess.Clone()
+		sess := identity.driver.sess
+		msgs := sess.Messages
+		start := st.cursor
+		if !st.initialized || start < 0 || start > len(msgs) ||
+			(start > 0 && (msgs[start-1].Message != st.lastMsg || msgs[start-1].Summary != st.lastSummary)) {
+			start = 0
+			resetKnown = true
+		}
+		nextCursor := len(msgs)
+		seenPending := false
+		for i := start; i < len(msgs); i++ {
+			message := msgs[i].Message
+			if message == nil {
+				continue
+			}
+			if message.Pending {
+				if !seenPending {
+					nextCursor = i
+					seenPending = true
+				}
+				continue
+			}
+			if message.Accepted {
+				copied := *message
+				toSync = append(toSync, &copied)
+			}
+		}
+		st.initialized = true
+		st.cursor = nextCursor
+		if nextCursor > 0 {
+			st.lastMsg = msgs[nextCursor-1].Message
+			st.lastSummary = msgs[nextCursor-1].Summary
+		} else {
+			st.lastMsg = nil
+			st.lastSummary = ""
+		}
+		auxUsage = sess.AuxiliaryUsageSnapshot()
+		approved, policy, permissions = sess.SafetySettings()
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	known := map[string]bool{}
-	for _, item := range scratch.MessagesSnapshot() {
-		if item.Message != nil && item.Message.TurnID != "" {
-			known[item.Message.TurnID] = true
-		}
+	if resetKnown {
+		st.knownTurns = nil
+		st.scratchLen = 0
 	}
-	for _, item := range fresh.Messages {
-		message := item.Message
-		if message != nil && message.Accepted && !message.Pending {
-			if known[message.TurnID] {
+	if len(toSync) > 0 {
+		scratchMsgs := scratch.MessagesSnapshot()
+		if st.knownTurns == nil || len(scratchMsgs) < st.scratchLen {
+			st.knownTurns = make(map[string]bool, len(scratchMsgs))
+			st.scratchLen = 0
+		}
+		for i := st.scratchLen; i < len(scratchMsgs); i++ {
+			if item := scratchMsgs[i]; item.Message != nil && item.Message.TurnID != "" {
+				st.knownTurns[item.Message.TurnID] = true
+			}
+		}
+		st.scratchLen = len(scratchMsgs)
+		for _, message := range toSync {
+			if message.TurnID != "" && st.knownTurns[message.TurnID] {
 				scratch.PromotePendingUserMessageByTurnID(message.TurnID)
 			} else {
 				scratch.AddMessageAt(message)
+				if message.TurnID != "" {
+					st.knownTurns[message.TurnID] = true
+				}
+				st.scratchLen++
 			}
 		}
 	}
-	scratch.SetAuxiliaryUsage(fresh.AuxiliaryUsageSnapshot())
-	approved, policy, permissions := fresh.SafetySettings()
+	scratch.SetAuxiliaryUsage(auxUsage)
 	scratch.SetSafetyPolicy(policy)
 	scratch.SetToolsApproved(approved)
 	scratch.SetPermissions(permissions)
@@ -883,7 +957,7 @@ func (d *sessionDriver) pinCurrentTeamEnvironment(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	next := d.session()
+	next := d.sessionMeta()
 	if next == nil {
 		_ = lease.Release(context.WithoutCancel(ctx))
 		return ErrSessionClosed

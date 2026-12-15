@@ -581,6 +581,27 @@ func (h *sessionEventHub) deleteLocked(sessionID string) {
 	delete(h.bytes, sessionID)
 }
 
+// ClearReplay drops retained replay events for a settled/stopped session while
+// preserving sequence/terminal state so late cursors receive a clean gap.
+func (h *sessionEventHub) ClearReplay(sessionID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.replay, sessionID)
+	delete(h.bytes, sessionID)
+}
+
+// ClearReplayIfNoSubscribers drops retained replay events for an idle session
+// when no live subscribers are attached, preserving sequence state for gap detection.
+func (h *sessionEventHub) ClearReplayIfNoSubscribers(sessionID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.subs[sessionID]) > 0 || len(h.seqSubs[sessionID]) > 0 || len(h.publicSubs[sessionID]) > 0 {
+		return
+	}
+	delete(h.replay, sessionID)
+	delete(h.bytes, sessionID)
+}
+
 func (h *sessionEventHub) Close() {
 	h.mu.Lock()
 	ids := make(map[string]struct{}, len(h.subs)+len(h.seqSubs)+len(h.nextSeq))

@@ -130,7 +130,7 @@ const sessionCatalogSummaryQuery = `WITH RECURSIVE roots(session_id, root_id, pa
 	ORDER BY root.created_at DESC, root.id ASC`
 
 func (s *SQLiteSessionStore) GetSessionCatalogSummaries(ctx context.Context) ([]Summary, error) {
-	rows, err := s.db.QueryContext(ctx, sessionCatalogSummaryQuery)
+	rows, err := s.reader().QueryContext(ctx, sessionCatalogSummaryQuery)
 	if err != nil {
 		return nil, classifySQLiteContextError(ctx, err)
 	}

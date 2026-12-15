@@ -53,12 +53,18 @@ func (s *SQLiteSessionStore) GetSessionMetadata(ctx context.Context, id string) 
 	if id == "" {
 		return nil, ErrEmptyID
 	}
-	row := s.db.QueryRowContext(ctx, "SELECT "+sessionSelectColumns+" FROM sessions WHERE id = ?", id)
+	row := s.reader().QueryRowContext(ctx, "SELECT "+sessionSelectColumns+" FROM sessions WHERE id = ?", id)
 	metadata, err := scanSession(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
-	return metadata, classifySQLiteContextError(ctx, err)
+	if err != nil {
+		return nil, classifySQLiteContextError(ctx, err)
+	}
+	if err := loadSessionExecutionState(ctx, s.reader(), metadata); err != nil {
+		return nil, classifySQLiteContextError(ctx, err)
+	}
+	return metadata, nil
 }
 
 // ChildRecordReader checks one persisted membership without loading siblings.

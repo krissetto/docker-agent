@@ -154,8 +154,54 @@ func (d *sessionDriver) enqueueTreeProjection(tree subagent.Snapshot) {
 
 func (d *sessionDriver) applyTreeProjectionLocked() error {
 	if tree := d.treeProjection.Swap(nil); tree != nil {
+		if prev := d.sess.GetSubagentTree(); prev != nil && subagentSnapshotsEqual(*prev, *tree) {
+			return nil
+		}
 		d.sess.SetSubagentTree(tree)
 		d.events.Publish(d.identityID, SubagentTree(*tree))
 	}
 	return nil
+}
+
+func subagentSnapshotsEqual(a, b subagent.Snapshot) bool {
+	if a.Version != b.Version || a.Durability != b.Durability || a.Root != b.Root || len(a.Nodes) != len(b.Nodes) {
+		return false
+	}
+	for i := range a.Nodes {
+		if !subagentNodeSnapshotsEqual(a.Nodes[i], b.Nodes[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func subagentNodeSnapshotsEqual(a, b subagent.NodeSnapshot) bool {
+	if a.Node.ID != b.Node.ID ||
+		a.Node.Agent != b.Node.Agent ||
+		a.Node.Name != b.Node.Name ||
+		a.Node.Description != b.Node.Description ||
+		a.Node.Parent != b.Node.Parent ||
+		a.Node.SessionID != b.Node.SessionID ||
+		a.Node.Task != b.Node.Task ||
+		a.Node.State != b.Node.State ||
+		a.Node.NeedsAttention != b.Node.NeedsAttention ||
+		a.Node.WaitingOn != b.Node.WaitingOn ||
+		a.Node.AttentionID != b.Node.AttentionID ||
+		a.Node.Error != b.Node.Error ||
+		a.Node.Cost != b.Node.Cost ||
+		a.Node.InputTokens != b.Node.InputTokens ||
+		a.Node.OutputTokens != b.Node.OutputTokens ||
+		a.Node.ToolCalls != b.Node.ToolCalls ||
+		a.Node.BackgroundProcesses != b.Node.BackgroundProcesses ||
+		!a.Node.CreatedAt.Equal(b.Node.CreatedAt) ||
+		!a.Node.UpdatedAt.Equal(b.Node.UpdatedAt) ||
+		len(a.Children) != len(b.Children) {
+		return false
+	}
+	for i := range a.Children {
+		if !subagentNodeSnapshotsEqual(a.Children[i], b.Children[i]) {
+			return false
+		}
+	}
+	return true
 }

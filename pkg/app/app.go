@@ -31,6 +31,7 @@ import (
 	"github.com/docker/docker-agent/pkg/sessiontitle"
 	"github.com/docker/docker-agent/pkg/shellpath"
 	"github.com/docker/docker-agent/pkg/skills"
+	"github.com/docker/docker-agent/pkg/subagent"
 	"github.com/docker/docker-agent/pkg/tools"
 	skillstool "github.com/docker/docker-agent/pkg/tools/builtin/skills"
 	mcptools "github.com/docker/docker-agent/pkg/tools/mcp"
@@ -100,20 +101,22 @@ type App struct {
 	// source and Run's own channel is drained for flow control only.
 	// runCancelled mutes bridged events after the user cancels the in-flight
 	// turn (all but the stream stop), mirroring the classic drop-on-cancel.
-	backgroundOutputMu sync.Mutex
-	backgroundOutput   *backgroundOutputObservation
-	bridgeMu           sync.Mutex
-	stopBridge         func()
-	startTreeWatch     func()
-	hubBridged         bool
-	bridgeEpoch        atomic.Uint64
-	presentation       atomic.Pointer[PresentationState]
-	projectionMu       sync.Mutex
-	cancelGeneration   uint64
-	connection         atomic.Uint32 // ConnectionState of the current bridge
-	treeMu             sync.Mutex
-	treeWatch          *treeWatch
-	runCancelled       atomic.Bool
+	backgroundOutputMu   sync.Mutex
+	backgroundOutput     *backgroundOutputObservation
+	bridgeMu             sync.Mutex
+	stopBridge           func()
+	startTreeWatch       func()
+	hubBridged           bool
+	bridgeEpoch          atomic.Uint64
+	presentation         atomic.Pointer[PresentationState]
+	projectionMu         sync.Mutex
+	cancelGeneration     uint64
+	connection           atomic.Uint32 // ConnectionState of the current bridge
+	treeMu               sync.Mutex
+	treeWatch            *treeWatch
+	lastEmittedTreeEpoch uint64
+	lastEmittedTree      *subagent.Snapshot
+	runCancelled         atomic.Bool
 	// lifecycleMu correlates accepted submissions with cancellation and bridged
 	// envelopes. A cancelled request only mutes its own tail; a stale stop can
 	// never clear presentation state for a newer request.
@@ -2040,6 +2043,10 @@ func (a *App) shouldThrottle(msg any) bool {
 		return true
 	case *runtime.ToolCallOutputEvent:
 		return true
+	case *runtime.SubagentTreeEvent:
+		return true
+	case *runtime.TokenUsageEvent:
+		return true
 	default:
 		return false
 	}
@@ -2098,9 +2105,41 @@ func mergeEventRun(first any, rest []any) (any, int) {
 		return mergePartialToolCallRun(ev, rest)
 	case *runtime.ToolCallOutputEvent:
 		return mergeToolCallOutputRun(ev, rest)
+	case *runtime.SubagentTreeEvent:
+		return mergeSubagentTreeRun(ev, rest)
+	case *runtime.TokenUsageEvent:
+		return mergeTokenUsageRun(ev, rest)
 	default:
 		return first, 0
 	}
+}
+
+func mergeSubagentTreeRun(first *runtime.SubagentTreeEvent, rest []any) (*runtime.SubagentTreeEvent, int) {
+	latest := first
+	n := 0
+	for _, msg := range rest {
+		next, ok := msg.(*runtime.SubagentTreeEvent)
+		if !ok || next.Type != first.Type {
+			break
+		}
+		latest = next
+		n++
+	}
+	return latest, n
+}
+
+func mergeTokenUsageRun(first *runtime.TokenUsageEvent, rest []any) (*runtime.TokenUsageEvent, int) {
+	latest := first
+	n := 0
+	for _, msg := range rest {
+		next, ok := msg.(*runtime.TokenUsageEvent)
+		if !ok || next.Type != first.Type || next.SessionID != first.SessionID || next.AgentName != first.AgentName {
+			break
+		}
+		latest = next
+		n++
+	}
+	return latest, n
 }
 
 // mergeAgentChoiceRun merges first with any directly-following AgentChoiceEvents

@@ -48,6 +48,9 @@ func (d *sessionDriver) admitInputReceiptWithDeferredAccepted(ctx context.Contex
 
 func (d *sessionDriver) admitInputReceiptWithAuthorization(ctx context.Context, msg QueuedMessage, op SessionOperation, wake, deferIdleAccepted bool, token *byte, authorizeDormant bool) (inputAdmission, error) {
 	var admission inputAdmission
+	if err := d.ensureHistory(ctx); err != nil {
+		return admission, err
+	}
 	msg, err := detachQueuedInput(msg)
 	if err != nil {
 		return admission, err

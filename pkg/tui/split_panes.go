@@ -47,11 +47,8 @@ func (m *appModel) panePresentationEnabled() bool {
 	return !m.leanMode && supported
 }
 
-// Pane bars belong only to an actually visible split, not its saved tree.
+// Per-session pane titlebars are removed now that each pane has its own tab bar.
 func (m *appModel) paneHeaderHeight() int {
-	if len(m.paneGeometry.Panes) > 1 {
-		return 1
-	}
 	return 0
 }
 

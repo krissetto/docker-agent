@@ -21,6 +21,22 @@ type subagentHover struct {
 	value, target float64
 }
 
+type subagentsRowCache struct {
+	valid          bool
+	width          int
+	themeGen       uint64
+	rowCount       int
+	selected       int
+	spinnerFrame   string
+	lines          []string
+	geometry       []subagentRowGeometry
+	owners         []int
+	rowHover       []float64
+	rowByID        map[subagent.NodeID]int
+	activeIndices  []int
+	hoveredIndices map[int]struct{}
+}
+
 // Roots have no implied super-root; only descendants own tree connectors.
 func subagentGuides(row subagentview.Row) string {
 	if row.Depth == 0 {
@@ -29,102 +45,213 @@ func subagentGuides(row subagentview.Row) string {
 	return strings.ReplaceAll(ansi.TruncateLeft(row.Guides, 2, ""), "─", " ")
 }
 
+func (d *subagentsDialog) renderSingleRow(i, width int) ([]string, int) {
+	row := d.rows[i]
+	chevronCol := -1
+	lead := "  "
+	if i == d.selected {
+		lead = styles.HighlightWhiteStyle.Render("› ")
+	}
+	guides := subagentGuides(row)
+	guides = ansi.TruncateLeft(guides, max(0, ansi.StringWidth(guides)-max(0, min(width/4, width-18))), "")
+	prefix := lead + styles.MutedStyle.Render(guides)
+	room := max(1, width-ansi.StringWidth(prefix))
+	state := cleanDetail(string(row.Node.State))
+	if row.Node.State == subagent.NodeRunning && row.Node.WaitingOn == "" {
+		frame := d.spinnerFrame
+		if frame == "" {
+			frame = animation.TabBusy.FrameAt(0)
+		}
+		state = frame + " " + state
+	}
+	if row.Node.WaitingOn != "" {
+		state += " · waiting: " + cleanDetail(row.Node.WaitingOn)
+	}
+	if row.Node.NeedsAttention {
+		state += " · ⚠ attention"
+	}
+	fullState := state
+	stateWidth := min(ansi.StringWidth(state), max(0, room-20))
+	if stateWidth < 4 || stateWidth < ansi.StringWidth(state) {
+		stateWidth = 0
+	}
+	identityRoom := room
+	if stateWidth > 0 {
+		identityRoom -= stateWidth + 2
+	}
+	controlWidth := 0
+	if row.Branch && identityRoom >= 4 {
+		controlWidth = 2
+	}
+	name := ansi.Truncate(cleanDetail(row.Node.DisplayName()), max(1, identityRoom-controlWidth), "…")
+	hover := d.hover[row.Node.ID].value
+	identity := styles.HoverText(styles.AgentIdentityStyle(row.Node.Agent, false).Render(name), hover, styles.TextPrimary)
+	primary := prefix + identity
+	if controlWidth > 0 {
+		chevronCol = ansi.StringWidth(primary) + 1
+		chevron := "⌄"
+		if d.collapsed[row.Node.ID] {
+			chevron = "›"
+		}
+		primary += " " + styles.HoverText(styles.MutedStyle.Render(chevron), hover, styles.TextPrimary)
+	}
+	if stateWidth > 0 {
+		state = ansi.Truncate(state, stateWidth, "…")
+		primary += strings.Repeat(" ", max(2, width-ansi.StringWidth(primary)-ansi.StringWidth(state))) + styles.MutedStyle.Render(state)
+	}
+	rowLines := make([]string, 0, 3)
+	rowLines = append(rowLines, ansi.Truncate(primary, width, ""))
+	if chevronCol >= width {
+		chevronCol = -1
+	}
+	// Continue ancestor rails on title lines, but never extend the leaf connector.
+	continuation := guides
+	if strings.HasSuffix(continuation, "├ ") {
+		continuation = strings.TrimSuffix(continuation, "├ ") + "│ "
+	} else if strings.HasSuffix(continuation, "└ ") {
+		continuation = strings.TrimSuffix(continuation, "└ ") + "  "
+	}
+	detailPrefix := "  " + continuation
+	detailRoom := width - ansi.StringWidth(detailPrefix)
+	if ansi.StringWidth(fullState) > stateWidth && detailRoom >= 8 {
+		for _, line := range strings.Split(ansi.Wrap(fullState, detailRoom, ""), "\n") {
+			rowLines = append(rowLines, styles.MutedStyle.Render(detailPrefix+line))
+		}
+	}
+	if title := cleanDetail(d.titles[row.Node.SessionID]); title != "" && detailRoom >= 8 {
+		wrapped := strings.Split(ansi.Wrap(title, detailRoom, ""), "\n")
+		for j, line := range wrapped {
+			if j == 1 {
+				line = ansi.Truncate(strings.Join(wrapped[j:], " "), detailRoom, "…")
+			}
+			text := styles.SecondaryStyle.Render(line)
+			rowLines = append(rowLines, styles.MutedStyle.Render(detailPrefix)+styles.HoverText(text, hover, styles.TextPrimary))
+			if j == 1 {
+				break
+			}
+		}
+	}
+	return rowLines, chevronCol
+}
+
 func (d *subagentsDialog) renderRows(width int) ([]string, []subagentRowGeometry, []int) {
-	var lines []string
-	var geometry []subagentRowGeometry
-	var owners []int
+	themeGen := styles.ThemeGeneration()
+	c := &d.rowCache
+	if c.valid && c.width == width && c.themeGen == themeGen && c.rowCount == len(d.rows) {
+		var dirty map[int]struct{}
+		markDirty := func(idx int) {
+			if idx < 0 || idx >= len(d.rows) {
+				return
+			}
+			if dirty == nil {
+				dirty = make(map[int]struct{}, 4)
+			}
+			dirty[idx] = struct{}{}
+		}
+		if c.selected != d.selected {
+			markDirty(c.selected)
+			markDirty(d.selected)
+			c.selected = d.selected
+		}
+		if c.spinnerFrame != d.spinnerFrame {
+			for _, idx := range c.activeIndices {
+				markDirty(idx)
+			}
+			c.spinnerFrame = d.spinnerFrame
+		}
+		for idx := range c.hoveredIndices {
+			id := d.rows[idx].Node.ID
+			val := d.hover[id].value
+			if val != c.rowHover[idx] {
+				markDirty(idx)
+				c.rowHover[idx] = val
+			}
+			if val == 0 {
+				delete(c.hoveredIndices, idx)
+			}
+		}
+		for id, state := range d.hover {
+			idx, ok := c.rowByID[id]
+			if !ok {
+				continue
+			}
+			if state.value != c.rowHover[idx] {
+				markDirty(idx)
+				c.rowHover[idx] = state.value
+			}
+			if state.value != 0 {
+				if c.hoveredIndices == nil {
+					c.hoveredIndices = make(map[int]struct{}, 2)
+				}
+				c.hoveredIndices[idx] = struct{}{}
+			}
+		}
+		lineCountChanged := false
+		for idx := range dirty {
+			rowLines, chevronCol := d.renderSingleRow(idx, width)
+			g := &c.geometry[idx]
+			if len(rowLines) != g.end-g.start {
+				lineCountChanged = true
+				break
+			}
+			copy(c.lines[g.start:g.end], rowLines)
+			g.chevron = chevronCol
+		}
+		if !lineCountChanged {
+			return c.lines, c.geometry, c.owners
+		}
+	}
+
+	lines := make([]string, 0, len(d.rows)*2)
+	geometry := make([]subagentRowGeometry, 0, len(d.rows))
+	owners := make([]int, 0, len(d.rows)*2)
+	rowHover := make([]float64, len(d.rows))
+	rowByID := make(map[subagent.NodeID]int, len(d.rows))
+	var activeIndices []int
+	var hoveredIndices map[int]struct{}
 	for i, row := range d.rows {
+		rowByID[row.Node.ID] = i
+		if row.Node.State == subagent.NodeRunning && row.Node.WaitingOn == "" {
+			activeIndices = append(activeIndices, i)
+		}
+		hover := d.hover[row.Node.ID].value
+		rowHover[i] = hover
+		if hover != 0 {
+			if hoveredIndices == nil {
+				hoveredIndices = make(map[int]struct{}, 2)
+			}
+			hoveredIndices[i] = struct{}{}
+		}
 		if i > 0 && row.Depth == 0 && (row.Branch || d.rows[i-1].Depth > 0 || d.rows[i-1].Branch) {
 			lines, owners = append(lines, ""), append(owners, -1)
 		}
-		g := subagentRowGeometry{start: len(lines), width: width, chevron: -1}
-		lead := "  "
-		if i == d.selected {
-			lead = styles.HighlightWhiteStyle.Render("› ")
+		start := len(lines)
+		rowLines, chevronCol := d.renderSingleRow(i, width)
+		lines = append(lines, rowLines...)
+		for range rowLines {
+			owners = append(owners, i)
 		}
-		guides := subagentGuides(row)
-		guides = ansi.TruncateLeft(guides, max(0, ansi.StringWidth(guides)-max(0, min(width/4, width-18))), "")
-		prefix := lead + styles.MutedStyle.Render(guides)
-		room := max(1, width-ansi.StringWidth(prefix))
-		state := cleanDetail(string(row.Node.State))
-		if row.Node.State == subagent.NodeRunning && row.Node.WaitingOn == "" {
-			frame := d.spinnerFrame
-			if frame == "" {
-				frame = animation.TabBusy.FrameAt(0)
-			}
-			state = frame + " " + state
-		}
-		if row.Node.WaitingOn != "" {
-			state += " · waiting: " + cleanDetail(row.Node.WaitingOn)
-		}
-		if row.Node.NeedsAttention {
-			state += " · ⚠ attention"
-		}
-		fullState := state
-		stateWidth := min(ansi.StringWidth(state), max(0, room-20))
-		if stateWidth < 4 || stateWidth < ansi.StringWidth(state) {
-			stateWidth = 0
-		}
-		identityRoom := room
-		if stateWidth > 0 {
-			identityRoom -= stateWidth + 2
-		}
-		controlWidth := 0
-		if row.Branch && identityRoom >= 4 {
-			controlWidth = 2
-		}
-		name := ansi.Truncate(cleanDetail(row.Node.DisplayName()), max(1, identityRoom-controlWidth), "…")
-		hover := d.hover[row.Node.ID].value
-		identity := styles.HoverText(styles.AgentIdentityStyle(row.Node.Agent, false).Render(name), hover, styles.TextPrimary)
-		primary := prefix + identity
-		if controlWidth > 0 {
-			g.chevron = ansi.StringWidth(primary) + 1
-			chevron := "⌄"
-			if d.collapsed[row.Node.ID] {
-				chevron = "›"
-			}
-			primary += " " + styles.HoverText(styles.MutedStyle.Render(chevron), hover, styles.TextPrimary)
-		}
-		if stateWidth > 0 {
-			state = ansi.Truncate(state, stateWidth, "…")
-			primary += strings.Repeat(" ", max(2, width-ansi.StringWidth(primary)-ansi.StringWidth(state))) + styles.MutedStyle.Render(state)
-		}
-		lines = append(lines, ansi.Truncate(primary, width, ""))
-		owners = append(owners, i)
-		if g.chevron >= width {
-			g.chevron = -1
-		}
-		// Continue ancestor rails on title lines, but never extend the leaf connector.
-		continuation := guides
-		if strings.HasSuffix(continuation, "├ ") {
-			continuation = strings.TrimSuffix(continuation, "├ ") + "│ "
-		} else if strings.HasSuffix(continuation, "└ ") {
-			continuation = strings.TrimSuffix(continuation, "└ ") + "  "
-		}
-		detailPrefix := "  " + continuation
-		detailRoom := width - ansi.StringWidth(detailPrefix)
-		if ansi.StringWidth(fullState) > stateWidth && detailRoom >= 8 {
-			for _, line := range strings.Split(ansi.Wrap(fullState, detailRoom, ""), "\n") {
-				lines = append(lines, styles.MutedStyle.Render(detailPrefix+line))
-				owners = append(owners, i)
-			}
-		}
-		if title := cleanDetail(d.titles[row.Node.SessionID]); title != "" && detailRoom >= 8 {
-			wrapped := strings.Split(ansi.Wrap(title, detailRoom, ""), "\n")
-			for j, line := range wrapped {
-				if j == 1 {
-					line = ansi.Truncate(strings.Join(wrapped[j:], " "), detailRoom, "…")
-				}
-				text := styles.SecondaryStyle.Render(line)
-				lines = append(lines, styles.MutedStyle.Render(detailPrefix)+styles.HoverText(text, hover, styles.TextPrimary))
-				owners = append(owners, i)
-				if j == 1 {
-					break
-				}
-			}
-		}
-		g.end = len(lines)
-		geometry = append(geometry, g)
+		geometry = append(geometry, subagentRowGeometry{
+			start:   start,
+			end:     len(lines),
+			width:   width,
+			chevron: chevronCol,
+		})
+	}
+	*c = subagentsRowCache{
+		valid:          true,
+		width:          width,
+		themeGen:       themeGen,
+		rowCount:       len(d.rows),
+		selected:       d.selected,
+		spinnerFrame:   d.spinnerFrame,
+		lines:          lines,
+		geometry:       geometry,
+		owners:         owners,
+		rowHover:       rowHover,
+		rowByID:        rowByID,
+		activeIndices:  activeIndices,
+		hoveredIndices: hoveredIndices,
 	}
 	return lines, geometry, owners
 }

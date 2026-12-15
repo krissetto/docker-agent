@@ -236,8 +236,8 @@ func (m *appModel) handleApplySettings(msg messages.ApplySettingsMsg) (tea.Model
 		}
 	}
 	var titleCmd tea.Cmd
-	if p.TabTitleMaxLength != tx.original.TabTitleMaxLength && m.tabBar != nil {
-		titleCmd = m.tabBar.SetMaxTitleLength(p.TabTitleMaxLength)
+	if p.TabTitleMaxLength != tx.original.TabTitleMaxLength {
+		titleCmd = m.setTabTitleMaxLength(p.TabTitleMaxLength)
 	}
 	closeCmd := m.updateDialogCmd(dialog.CloseDialogByModelMsg{Model: tx.editor})
 	if tx.original.Equal(p) {

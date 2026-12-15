@@ -45,12 +45,13 @@ func (h *sessionHandle) SessionExecutableTools(ctx context.Context) ([]tools.Too
 	if err := h.driver.validateBinding(ctx, binding); err != nil {
 		return nil, err
 	}
-	opCtx, release, err := h.runtime.captureEnvironmentForOperation(ctx, h.driver.session())
+	sess := h.driver.sessionMeta()
+	opCtx, release, err := h.runtime.captureEnvironmentForOperation(ctx, sess)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	tm := h.runtime.teamForContext(opCtx, h.driver.session())
+	tm := h.runtime.teamForContext(opCtx, sess)
 	if tm == nil {
 		return nil, errors.New("session has no pinned team environment")
 	}
@@ -58,7 +59,6 @@ func (h *sessionHandle) SessionExecutableTools(ctx context.Context) ([]tools.Too
 	if err != nil {
 		return nil, err
 	}
-	sess := h.driver.session()
 	toolsForAgent, err := a.Tools(todotool.WithBindings(opCtx, h.runtime.todoBindingsForTeam(tm)))
 	if err != nil {
 		return nil, err
@@ -81,7 +81,7 @@ func (h *sessionHandle) SessionExecutableTools(ctx context.Context) ([]tools.Too
 				if !ok {
 					return nil, fmt.Errorf("authorized tool %q has no runtime handler", toolName)
 				}
-				return handler(callCtx, h.driver.session(), call, nil, toolRuntime)
+				return handler(callCtx, h.driver.sessionMeta(), call, nil, toolRuntime)
 			}
 		}
 	}
@@ -91,7 +91,8 @@ func (h *sessionHandle) SessionExecutableTools(ctx context.Context) ([]tools.Too
 			continue
 		}
 		toolsForAgent[index].Handler = func(callCtx context.Context, call tools.ToolCall, toolRuntime tools.Runtime) (*tools.ToolCallResult, error) {
-			runCtx, releaseRun, err := h.runtime.captureEnvironmentForOperation(callCtx, h.driver.session())
+			callSess := h.driver.sessionMeta()
+			runCtx, releaseRun, err := h.runtime.captureEnvironmentForOperation(callCtx, callSess)
 			if err != nil {
 				return nil, err
 			}
@@ -100,7 +101,7 @@ func (h *sessionHandle) SessionExecutableTools(ctx context.Context) ([]tools.Too
 			if currentBinding.version != binding.version || currentBinding.agentName != binding.agentName {
 				return nil, &SessionError{Kind: SessionErrorStale, SessionID: h.sessionID, Operation: "active_binding"}
 			}
-			if current := h.runtime.teamForContext(runCtx, h.driver.session()); current != tm {
+			if current := h.runtime.teamForContext(runCtx, callSess); current != tm {
 				return nil, &SessionError{Kind: SessionErrorStale, SessionID: h.sessionID, Operation: "active_environment"}
 			}
 			return underlying(runCtx, call, toolRuntime)
@@ -152,7 +153,8 @@ func SnapshotProof(sess *session.Session) string {
 
 func (h *sessionHandle) InspectTools(ctx context.Context) (SessionToolsInfo, error) {
 	binding := h.driver.activeBinding()
-	tm := h.runtime.teamForSession(h.driver.session())
+	sess := h.driver.sessionMeta()
+	tm := h.runtime.teamForSession(sess)
 	available, err := h.runtime.AgentToolsForTeam(ctx, tm, binding.agentName)
 	if err != nil {
 		return SessionToolsInfo{}, err
@@ -160,11 +162,11 @@ func (h *sessionHandle) InspectTools(ctx context.Context) (SessionToolsInfo, err
 	available = enrichSpawnToolDescription(mustTeamAgent(tm, binding.agentName), available, h.runtime.allowedFromAgentForTeam(tm, mustTeamAgent(tm, binding.agentName)))
 	// Runtime-provided team-edit tools participate in the same inspected
 	// permission surface as the tools offered on an active turn.
-	operationCtx, releaseEnvironment, captureErr := h.runtime.captureEnvironmentForOperation(ctx, h.driver.session())
+	operationCtx, releaseEnvironment, captureErr := h.runtime.captureEnvironmentForOperation(ctx, sess)
 	if captureErr != nil {
 		return SessionToolsInfo{}, captureErr
 	}
-	available = append(available, h.runtime.teamEditDefinitions(operationCtx, h.driver.session(), mustTeamAgent(tm, binding.agentName))...)
+	available = append(available, h.runtime.teamEditDefinitions(operationCtx, sess, mustTeamAgent(tm, binding.agentName))...)
 	releaseEnvironment()
 	// Descriptors must never grant execution authority to callers.
 	available = slices.Clone(available)
@@ -188,7 +190,7 @@ func (h *sessionHandle) InspectTools(ctx context.Context) (SessionToolsInfo, err
 
 func (h *sessionHandle) RestartToolset(ctx context.Context, name string) error {
 	binding := h.driver.activeBinding()
-	a, err := h.runtime.teamForSession(h.driver.session()).Agent(binding.agentName)
+	a, err := h.runtime.teamForSession(h.driver.sessionMeta()).Agent(binding.agentName)
 	if err != nil {
 		return err
 	}
@@ -212,12 +214,13 @@ func (h *sessionHandle) EffectivePermissions(ctx context.Context) (SessionPermis
 	if err := ctx.Err(); err != nil {
 		return SessionPermissionsInfo{}, err
 	}
-	approved, policy, rules := h.driver.session().SafetySettings()
+	sess := h.driver.sessionMeta()
+	approved, policy, rules := sess.SafetySettings()
 	policy = policy.Normalize()
 	if policy == "" && approved {
 		policy = session.SafetyPolicyAutonomous
 	}
-	return SessionPermissionsInfo{Policy: policy, ToolsApproved: approved, Source: h.runtime.PermissionsInfoForTeam(h.runtime.teamForSession(h.driver.session())), Session: rules}, nil
+	return SessionPermissionsInfo{Policy: policy, ToolsApproved: approved, Source: h.runtime.PermissionsInfoForTeam(h.runtime.teamForSession(sess)), Session: rules}, nil
 }
 
 type boundPrompt struct {
@@ -228,7 +231,7 @@ type boundPrompt struct {
 
 func (h *sessionHandle) boundPrompts(ctx context.Context) (map[string]boundPrompt, error) {
 	binding := h.driver.activeBinding()
-	a, err := h.runtime.teamForSession(h.driver.session()).Agent(binding.agentName)
+	a, err := h.runtime.teamForSession(h.driver.sessionMeta()).Agent(binding.agentName)
 	if err != nil {
 		return nil, err
 	}
@@ -384,7 +387,7 @@ func (h *sessionHandle) SessionAgentInfo(ctx context.Context) (SessionAgentInfo,
 		return SessionAgentInfo{}, err
 	}
 	binding := h.driver.activeBinding()
-	a, err := h.runtime.teamForSession(h.driver.session()).Agent(binding.agentName)
+	a, err := h.runtime.teamForSession(h.driver.sessionMeta()).Agent(binding.agentName)
 	if err != nil {
 		return SessionAgentInfo{}, err
 	}

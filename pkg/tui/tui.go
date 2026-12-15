@@ -113,6 +113,7 @@ type appModel struct {
 	responseRunGeneration     uint64
 	contextClosed             bool
 	contextBar                *contextbar.Model
+	skipContextBarAnimation   bool
 	contextUsage              map[string]map[string]runtime.Usage
 	contextUsageReady         map[string]map[string]bool
 	contextSessionID          string
@@ -2987,6 +2988,7 @@ func (m *appModel) handleSwitchTab(sessionID string) (tea.Model, tea.Cmd) {
 			selection.ClearPresentationSelection()
 		}
 	}
+	paneFocusChanged := m.isPaneFocusChange(previousPaneID, sessionID)
 	m.cancelPaneGesture()
 	m.selectPaneTab(previousPaneID, sessionID)
 
@@ -3025,6 +3027,10 @@ func (m *appModel) handleSwitchTab(sessionID string) (tea.Model, tea.Cmd) {
 	m.editorShrinkDelayed = true
 	m.editorHistoryValue = ""
 	m.manualEditorHeight = 0
+	if paneFocusChanged {
+		m.editorHeight = 0
+		m.skipContextBarAnimation = true
+	}
 
 	// Get or create per-session components.
 	_, pageExists := m.chatPages[sessionID]
@@ -3604,8 +3610,10 @@ func (m *appModel) syncContextBar() tea.Cmd {
 		m.contextBar.SetContextUsageDirect(0, 0)
 		return nil
 	}
+	skipAnim := m.skipContextBarAnimation
+	m.skipContextBarAnimation = false
 	if changedSession {
-		if initial || !known || usage.ContextLimit <= 0 {
+		if skipAnim || initial || !known || usage.ContextLimit <= 0 {
 			m.contextBar.Cancel()
 			m.contextBar.SetContextUsageDirect(usage.ContextLength, usage.ContextLimit)
 			return nil
@@ -4101,8 +4109,7 @@ func (m *appModel) canRestorePointerCache(msg tea.Msg) bool {
 	case *runtime.AgentChoiceEvent:
 		return true
 	case messages.RoutedMsg:
-		_, ok := msg.Inner.(*runtime.AgentChoiceEvent)
-		return ok
+		return isCachePreservingRoutedEvent(msg.Inner)
 	default:
 		return false
 	}
@@ -4124,6 +4131,21 @@ func (m *appModel) canRestorePointerCache(msg tea.Msg) bool {
 	}
 	page, ok := m.chatPage.(interface{ PointerTargetsMessages(x, y int) bool })
 	return ok && page.PointerTargetsMessages(x, y)
+}
+
+func isCachePreservingRoutedEvent(inner tea.Msg) bool {
+	if bridged, ok := inner.(messages.SessionRuntimeEventMsg); ok {
+		inner = bridged.Event
+	}
+	switch inner.(type) {
+	case *runtime.AgentChoiceEvent,
+		*runtime.AgentChoiceReasoningEvent,
+		*runtime.TokenUsageEvent,
+		*runtime.SubagentTreeEvent:
+		return true
+	default:
+		return false
+	}
 }
 
 func (m *appModel) paneDockHit(x, y int) (string, composerDock, layoutRegion, bool) {

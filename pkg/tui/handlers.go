@@ -1429,7 +1429,7 @@ func (m *appModel) handleLegacyBranchFromEdit(msg messages.BranchFromEditMsg) (t
 	}
 	ctx := m.ctx()
 
-	parent, err := store.GetSession(ctx, msg.ParentSessionID)
+	parent, err := readSessionOwnHistory(ctx, store, msg.ParentSessionID)
 	if err != nil {
 		return m, notification.ErrorCmd(fmt.Sprintf("Failed to load parent session: %v", err))
 	}

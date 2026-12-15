@@ -55,6 +55,7 @@ type subagentsDialog struct {
 	rows                               []subagentview.Row
 	prepared                           []subagentRowGeometry
 	lineRows                           []int
+	rowCache                           subagentsRowCache
 	hover                              map[subagent.NodeID]subagentHover
 	hovered                            subagent.NodeID
 	pointerX, pointerY                 int
@@ -78,6 +79,7 @@ func NewSubagentsDialog(nodes []subagent.NodeSnapshot, titles map[string]string,
 }
 func (d *subagentsDialog) Init() tea.Cmd { return nil }
 func (d *subagentsDialog) rebuild(id subagent.NodeID) {
+	d.rowCache.valid = false
 	previous := d.rows
 	d.rows = subagentview.Rows(d.nodes, d.collapsed)
 	// If a node disappears, prefer its surviving ancestor over an unrelated row.

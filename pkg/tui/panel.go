@@ -36,6 +36,9 @@ type panelSessionData struct {
 	generation, revision             uint64
 	workspace                        string
 	nodes, treeNodes                 []subagent.NodeSnapshot
+	countsValid                      bool
+	totalCount, activeCount          int
+	attentionCount                   int
 	treeLiveObserved                 bool
 	todos                            []session.Todo
 	todosKnown, requested, attempted bool
@@ -89,7 +92,7 @@ func (m *appModel) panelOwnerData(owner string) *panelSessionData {
 			data.workspace = m.panelWorkingDir
 		}
 		if snapshot := sess.GetSubagentTree(); snapshot != nil {
-			data.nodes = panelChildren(runner.App, snapshot)
+			data.setNodes(panelChildren(runner.App, snapshot))
 			data.treeNodes = panelTreeNodes(runner.App, snapshot)
 		}
 		m.panelData[owner] = data
@@ -135,6 +138,18 @@ func panelTreeNodes(a *app.App, snapshot *subagent.Snapshot) []subagent.NodeSnap
 	return nil
 }
 
+func samePanelNodeSnapshots(a, b []subagent.NodeSnapshot) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Node != b[i].Node || !samePanelNodeSnapshots(a[i].Children, b[i].Children) {
+			return false
+		}
+	}
+	return true
+}
+
 func (data *panelSessionData) refreshTree(snapshot *subagent.Snapshot) bool {
 	nodes := panelTreeNodes(data.application, snapshot)
 	if nodes == nil && len(data.treeNodes) > 0 {
@@ -145,11 +160,14 @@ func (data *panelSessionData) refreshTree(snapshot *subagent.Snapshot) bool {
 	if nodes == nil && !data.treeLiveObserved {
 		return false
 	}
+	if data.treeLiveObserved && samePanelNodeSnapshots(data.treeNodes, nodes) {
+		return false
+	}
 	if nodes != nil {
 		data.treeLiveObserved = true
 	}
 	data.treeNodes = nodes
-	data.nodes = panelChildren(data.application, snapshot)
+	data.setNodes(panelChildren(data.application, snapshot))
 	return true
 }
 
@@ -195,7 +213,7 @@ func (m *appModel) ingestPanelEvent(owner string, event runtime.Event) {
 	case *app.SessionResetEvent:
 		if event.Snapshot.Session != nil {
 			data.workspace = event.Snapshot.Session.WorkingDir
-			data.nodes = panelChildren(data.application, event.Snapshot.Session.GetSubagentTree())
+			data.setNodes(panelChildren(data.application, event.Snapshot.Session.GetSubagentTree()))
 			data.treeNodes = panelTreeNodes(data.application, event.Snapshot.Session.GetSubagentTree())
 		}
 	case *app.SessionViewEvent:
@@ -255,7 +273,7 @@ func (m *appModel) preparePanel() tea.Cmd {
 		m.panelAnimation.Stop()
 		return todoCmd
 	}
-	_, active, _ := panelCounts(data.nodes)
+	_, active, _ := data.counts()
 	animate := active > 0 && !m.paneHidden && !m.contextClosed && m.opening == nil && !m.dialogMgr.Open() && m.panelElementVisible(messages.PanelSubagents)
 	if animate && !m.panelAnimation.IsActive() {
 		m.panelAnimation.SetRuntime(m.ar)
@@ -285,6 +303,22 @@ func (m *appModel) acceptPanelTodos(msg panelTodosMsg) tea.Cmd {
 	}
 	m.viewCacheValid = false
 	return m.publishTodos(msg.owner, data, msg.err)
+}
+
+func (data *panelSessionData) setNodes(nodes []subagent.NodeSnapshot) {
+	data.nodes = nodes
+	data.countsValid = false
+}
+
+func (data *panelSessionData) counts() (total, active, attention int) {
+	if data == nil {
+		return 0, 0, 0
+	}
+	if !data.countsValid {
+		data.totalCount, data.activeCount, data.attentionCount = panelCounts(data.nodes)
+		data.countsValid = true
+	}
+	return data.totalCount, data.activeCount, data.attentionCount
 }
 
 func panelCounts(nodes []subagent.NodeSnapshot) (total, active, attention int) {
@@ -323,7 +357,7 @@ func (m *appModel) panelElements() []panel.Element {
 				label = filepath.Base(filepath.Clean(data.workspace))
 			}
 		case messages.PanelSubagents:
-			total, active, _ := panelCounts(data.nodes)
+			total, active, _ := data.counts()
 			noun := "subagents"
 			if total == 1 {
 				noun = "subagent"

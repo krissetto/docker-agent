@@ -61,3 +61,21 @@ func decodeExecutionSettings(s *Session, data string) error {
 	s.RecallPins = settings.RecallPins
 	return nil
 }
+
+// encodeCompactExecutionSettings encodes the small scalar/config fields of
+// execution_settings while omitting large/growing fields (recall_pins,
+// turn_outcomes, turn_outcome_order, turn_timings) that are stored in
+// dedicated normalized tables.
+func encodeCompactExecutionSettings(s *Session) (string, error) {
+	settings := executionSettings{
+		AgentName: s.AgentName, AgentID: s.AgentID, AsyncSubagent: s.AsyncSubagent,
+		AttachedFiles: s.AttachedFiles, DelegationLineage: s.DelegationLineage,
+		NonInteractive: s.NonInteractive, HideToolResults: s.HideToolResults,
+		PriorSafetyPolicy:       s.PriorSafetyPolicy,
+		MaxConsecutiveToolCalls: s.MaxConsecutiveToolCalls,
+		MaxOldToolCallTokens:    s.MaxOldToolCallTokens, MaxToolResultTokens: s.MaxToolResultTokens,
+		AgentThinkingLevels: s.ThinkingLevelsSnapshot(),
+	}
+	data, err := json.Marshal(settings)
+	return string(data), err
+}

@@ -74,7 +74,7 @@ func (r *LocalRuntime) handleReadSession(ctx context.Context, sess *session.Sess
 		return tools.ResultError("cannot read the current session; reference a different one"), nil
 	}
 
-	target, err := r.sessionStore.GetSession(ctx, id)
+	target, err := readSessionOwnHistory(ctx, r.sessionStore, id)
 	if errors.Is(err, session.ErrNotFound) {
 		return tools.ResultError(fmt.Sprintf("session %q not found", id)), nil
 	}

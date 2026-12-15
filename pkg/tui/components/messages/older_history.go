@@ -139,6 +139,7 @@ func PrependHistory(list Model, prefix *session.Session, start int, newerResults
 	m.committedMessageCount += n
 	m.messages = slices.Concat(p.messages, m.messages)
 	m.views = slices.Concat(p.views, m.views)
+	m.markTickIndicesDirty()
 	m.indexMessages(0)
 	m.historyStart = 0
 	m.historyReplay = nil

@@ -103,6 +103,22 @@ func (l sidebarLayout) bandY() int {
 	return 0
 }
 
+// topBandGap returns the blank row separating a top collapsed sidebar band from chat content.
+func (l sidebarLayout) topBandGap() int {
+	if l.mode == sidebarVertical || l.bandAtBottom || l.sidebarHeight <= 0 {
+		return 0
+	}
+	return 1
+}
+
+// chatY returns the Y coordinate where the chat content starts (relative to mainContentInset).
+func (l sidebarLayout) chatY() int {
+	if l.mode == sidebarVertical || l.bandAtBottom {
+		return 0
+	}
+	return l.sidebarHeight + l.topBandGap()
+}
+
 // isInBand returns true if y falls within the collapsed sidebar band.
 func (l sidebarLayout) isInBand(y int) bool {
 	if l.mode == sidebarVertical {
@@ -348,7 +364,9 @@ type chatPage struct {
 	appliedLayout sidebarLayout
 
 	splitPresentation      *SplitPresentationGeometry
-	transcriptPresentation presentationCache
+	transcriptPresentation    presentationCache
+	sidebarPresentation       presentationCache
+	sidebarHandlePresentation presentationCache
 	presentationHidden     bool
 	shellVisualGeneration  uint64
 }
@@ -435,13 +453,13 @@ func (p *chatPage) computeSidebarLayoutForSize(width, height int) sidebarLayout 
 		l.sidebarWidth = innerWidth - toggleColumnWidth
 		l.chatWidth = innerWidth
 		l.sidebarHeight = p.sidebar.CollapsedHeight(l.sidebarWidth)
-		l.chatHeight = max(1, height-l.sidebarHeight)
+		l.chatHeight = max(1, height-l.sidebarHeight-l.topBandGap())
 
 	case sidebarCollapsedNarrow:
 		l.sidebarWidth = innerWidth
 		l.chatWidth = innerWidth
 		l.sidebarHeight = p.sidebar.CollapsedHeight(l.sidebarWidth)
-		l.chatHeight = max(1, height-l.sidebarHeight)
+		l.chatHeight = max(1, height-l.sidebarHeight-l.topBandGap())
 	}
 
 	return l
@@ -789,7 +807,11 @@ func (p *chatPage) Update(msg tea.Msg) (layout.Model, tea.Cmd) {
 }
 
 func (p *chatPage) updateVisible(msg tea.Msg) (result layout.Model, command tea.Cmd) {
-	defer func() { command = tea.Batch(command, p.tabLocal(p.messages.SyncShellBackgroundOutput())) }()
+	switch msg.(type) {
+	case animation.TickMsg, tea.KeyPressMsg:
+	default:
+		defer func() { command = tea.Batch(command, p.tabLocal(p.messages.SyncShellBackgroundOutput())) }()
+	}
 	// Asynchronous submission results are accepted only by the page lifetime that dispatched them.
 	if result, ok := msg.(interface{ inputOrigin() *inputScope }); ok && !p.ownsInputScope(result.inputOrigin()) {
 		return p, nil
@@ -1163,6 +1185,8 @@ func (p *chatPage) View() string {
 				Render(messagesView)
 			if sl.bandAtBottom {
 				bodyContent = lipgloss.JoinVertical(lipgloss.Top, chatView, sidebarRendered)
+			} else if sl.topBandGap() > 0 {
+				bodyContent = lipgloss.JoinVertical(lipgloss.Top, sidebarRendered, "", chatView)
 			} else {
 				bodyContent = lipgloss.JoinVertical(lipgloss.Top, sidebarRendered, chatView)
 			}
@@ -1297,10 +1321,7 @@ func (p *chatPage) SetSize(width, height int) tea.Cmd {
 	case sidebarCollapsed, sidebarCollapsedNarrow:
 		p.sidebar.SetMode(sidebar.ModeCollapsed)
 		p.sidebar.SetMirroredPadding(false)
-		messagesY := sl.sidebarHeight
-		if sl.bandAtBottom {
-			messagesY = 0
-		}
+		messagesY := sl.chatY()
 		cmds = append(cmds,
 			p.sidebar.SetSize(sl.sidebarWidth, sl.sidebarHeight),
 			p.sidebar.SetPosition(styles.AppPadding, sl.bandY()+p.mainContentInset),
@@ -1986,7 +2007,7 @@ func (p *chatPage) PointerTargetsMessages(x, y int) bool {
 		return !p.presentationHidden && g.Transcript.contains(x, y)
 	}
 	sl := p.computeSidebarLayout()
-	return y >= p.mainContentInset && !sl.isInBand(y-p.mainContentInset) && (sl.mode != sidebarVertical || p.GetSidebarSettings().Collapsed || !sl.isInSidebar(x-styles.AppPadding))
+	return y >= p.mainContentInset+sl.chatY() && !sl.isInBand(y-p.mainContentInset) && (sl.mode != sidebarVertical || p.GetSidebarSettings().Collapsed || !sl.isInSidebar(x-styles.AppPadding))
 }
 
 // sidebarLocalPoint maps screen coordinates into the sidebar's own space. It

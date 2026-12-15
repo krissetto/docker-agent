@@ -24,7 +24,7 @@ func (sm *SessionManager) legacyRunHandle(ctx context.Context, id, sourceName, a
 	if h := sm.loadedSession(id); h != nil {
 		return h, nil
 	}
-	sess, err := sm.sessionStore.GetSession(ctx, id)
+	sess, err := sm.getSessionOwnHistory(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +102,7 @@ func (sm *SessionManager) resolveLegacyRun(ctx context.Context, id, source, agen
 	if h := sm.loadedSession(id); h != nil {
 		return h, nil
 	}
-	sess, err := sm.sessionStore.GetSession(ctx, id)
+	sess, err := sm.getSessionOwnHistory(ctx, id)
 	if err != nil {
 		return nil, err
 	}

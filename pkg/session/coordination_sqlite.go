@@ -68,7 +68,7 @@ func (s *SQLiteSessionStore) admitChildren(ctx context.Context, admissions []Chi
 			return err
 		}
 		var collision int
-		err = tx.QueryRowContext(ctx, `SELECT 1 FROM child_records WHERE root_session_id = ? AND json_extract(record, '$.Node.id') = ? AND session_id != ?`, record.RootSessionID, record.Node.ID, child.ID).Scan(&collision)
+		err = tx.QueryRowContext(ctx, `SELECT 1 FROM child_records WHERE root_session_id = ? AND node_id = ? AND session_id != ?`, record.RootSessionID, record.Node.ID, child.ID).Scan(&collision)
 		if err == nil {
 			return ErrAlreadyExists
 		}
@@ -90,7 +90,7 @@ func (s *SQLiteSessionStore) admitChildren(ctx context.Context, admissions []Chi
 func (s *SQLiteSessionStore) admitChildTx(ctx context.Context, tx *sql.Tx, entry preparedChildAdmission) error {
 	child, record := entry.child, entry.record
 	if entry.createChild {
-		if err := s.upsertSessionRowTx(ctx, tx, child); err != nil {
+		if _, err := s.upsertSessionRowTx(ctx, tx, child); err != nil {
 			return classifySQLiteContextError(ctx, err)
 		}
 		for position, item := range child.Messages {
@@ -107,7 +107,7 @@ func (s *SQLiteSessionStore) admitChildTx(ctx context.Context, tx *sql.Tx, entry
 	if entry.recordExists {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO child_records(session_id, root_session_id, parent_session_id, revision, record) VALUES (?, ?, ?, ?, ?)`, child.ID, record.RootSessionID, record.ParentSessionID, record.Revision, entry.recordJSON)
+	_, err := tx.ExecContext(ctx, `INSERT INTO child_records(session_id, root_session_id, parent_session_id, revision, record, node_id) VALUES (?, ?, ?, ?, ?, ?)`, child.ID, record.RootSessionID, record.ParentSessionID, record.Revision, entry.recordJSON, record.Node.ID)
 	return classifySQLiteContextError(ctx, err)
 }
 
@@ -162,7 +162,7 @@ func (s *SQLiteSessionStore) commitChildTx(ctx context.Context, tx *sql.Tx, c Ch
 	if err != nil {
 		return err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE child_records SET revision = ?, record = ? WHERE session_id = ? AND revision = ?`, record.Revision, string(data), record.Node.SessionID, c.ExpectedRevision)
+	result, err := tx.ExecContext(ctx, `UPDATE child_records SET revision = ?, record = ?, node_id = ? WHERE session_id = ? AND revision = ?`, record.Revision, string(data), record.Node.ID, record.Node.SessionID, c.ExpectedRevision)
 	if err != nil {
 		return err
 	}
@@ -190,7 +190,7 @@ func (s *SQLiteSessionStore) commitChildTx(ctx context.Context, tx *sql.Tx, c Ch
 }
 
 func (s *SQLiteSessionStore) LoadChildren(ctx context.Context, root string) ([]ChildRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT record FROM child_records WHERE root_session_id = ? ORDER BY rowid`, root)
+	rows, err := s.reader().QueryContext(ctx, `SELECT record FROM child_records WHERE root_session_id = ? ORDER BY rowid`, root)
 	if err != nil {
 		return nil, classifySQLiteContextError(ctx, err)
 	}
@@ -211,7 +211,7 @@ func (s *SQLiteSessionStore) LoadChildren(ctx context.Context, root string) ([]C
 }
 
 func (s *SQLiteSessionStore) PendingReports(ctx context.Context, parent string) ([]ChildReport, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, parent_session_id, child_session_id, turn_id, revision, content, report_outcome FROM child_reports WHERE parent_session_id = ? AND message_id IS NULL ORDER BY rowid`, parent)
+	rows, err := s.reader().QueryContext(ctx, `SELECT id, parent_session_id, child_session_id, turn_id, revision, content, report_outcome FROM child_reports WHERE parent_session_id = ? AND message_id IS NULL ORDER BY rowid`, parent)
 	if err != nil {
 		return nil, classifySQLiteContextError(ctx, err)
 	}

@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/docker/docker-agent/pkg/tui/components/notification"
+	"github.com/docker/docker-agent/pkg/tui/components/tabbar"
 	"github.com/docker/docker-agent/pkg/tui/dialog"
 	"github.com/docker/docker-agent/pkg/tui/messages"
 	"github.com/docker/docker-agent/pkg/tui/service"
@@ -242,4 +243,23 @@ func TestSettingsGitDiffLayoutPreviewsRollsBackAndPersists(t *testing.T) {
 	require.Equal(t, "split", userconfig.Get().GetGitDiffLayout())
 	root, _, _ = frozenClockRoot(t, 120, 50)
 	require.True(t, root.gitDiffSplit, "restart loads split Git review preference")
+}
+
+func TestSettingsTabTitleLengthAppliesAcrossPanes(t *testing.T) {
+	setupSettingsConfigTest(t)
+	root := splitTestRoot(t)
+	root.splitPane("second", "profile", splitRight)
+	first, second := root.paneTabBar("profile"), root.paneTabBar("second")
+	require.NotSame(t, first, second)
+	prefs := preferencesFromConfig(userconfig.Get())
+	prefs.TabTitleMaxLength = 5
+	saveSettingsDraftForTest(t, root, prefs)
+	require.Nil(t, root.settingsTransaction)
+	for name, bar := range map[string]*tabbar.TabBar{"first": first, "second": second, "new": root.newPaneTabBar()} {
+		bar.SetWidth(80)
+		bar.SetTabs([]messages.TabInfo{{SessionID: name, Title: "abcdefghijk", IsActive: true}}, 0)
+		view := ansi.Strip(bar.View())
+		require.Contains(t, view, "abc", name)
+		require.NotContains(t, view, "abcdef", name)
+	}
 }

@@ -203,6 +203,26 @@ func (m *appModel) tickPaneTabBars() (tea.Cmd, bool) {
 	return tea.Batch(cmds...), dirty
 }
 
+// The focused and root bars may also belong to pane groups. Apply the saved
+// preference once per bar, including groups in inactive workspaces.
+func (m *appModel) setTabTitleMaxLength(limit int) tea.Cmd {
+	seen := make(map[*tabbar.TabBar]bool)
+	var cmds []tea.Cmd
+	apply := func(tb *tabbar.TabBar) {
+		if tb == nil || seen[tb] {
+			return
+		}
+		seen[tb] = true
+		cmds = append(cmds, tb.SetMaxTitleLength(limit))
+	}
+	apply(m.tabBar)
+	apply(m.rootTabBar)
+	for _, tb := range m.paneGroupTabBars {
+		apply(tb)
+	}
+	return tea.Batch(cmds...)
+}
+
 // stopPaneTabBarAnimations stops animations on all pane-local tab bars so no
 // animation subscriptions leak across teardown or mode changes.
 func (m *appModel) stopPaneTabBarAnimations() {

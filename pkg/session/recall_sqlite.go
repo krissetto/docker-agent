@@ -40,7 +40,8 @@ func (s *SQLiteSessionStore) SettleSessionWithRecall(ctx context.Context, sess *
 		return classifySQLiteContextError(ctx, err)
 	}
 
-	if err := s.upsertSessionRowTx(ctx, tx, sess); err != nil {
+	commitSync, err := s.upsertSessionRowTx(ctx, tx, sess)
+	if err != nil {
 		return err
 	}
 
@@ -48,7 +49,13 @@ func (s *SQLiteSessionStore) SettleSessionWithRecall(ctx context.Context, sess *
 		return err
 	}
 
-	return classifySQLiteContextError(ctx, tx.Commit())
+	if err := tx.Commit(); err != nil {
+		return classifySQLiteContextError(ctx, err)
+	}
+	if commitSync != nil {
+		commitSync()
+	}
+	return nil
 }
 
 // EnqueueRecallJobs idempotently inserts one or more unique recall work descriptors.

@@ -238,17 +238,6 @@ func (v *localSessionRuntimeView) readColdSessionView(ctx context.Context, id st
 		if root.ID == id {
 			selected = root
 		}
-	} else if root.ID == id {
-		// A root restore owns its embedded-child projection and accepted FIFO;
-		// retain the established full-session compatibility contract here.
-		selected, err = r.sessionStore.GetSession(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		root = selected
 	} else if reader, ok := r.sessionStore.(session.OwnHistoryStore); ok {
 		selected, err = reader.GetSessionOwnHistory(ctx, id)
 		if err != nil {
@@ -256,6 +245,9 @@ func (v *localSessionRuntimeView) readColdSessionView(ctx context.Context, id st
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if root.ID == id {
+			root = selected
 		}
 	} else {
 		// Legacy executable restore stores may expose only GetSession. Historical
@@ -267,11 +259,19 @@ func (v *localSessionRuntimeView) readColdSessionView(ctx context.Context, id st
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		if root.ID == id {
+			root = selected
+		}
 	}
-	// Ordinary restoration needs the complete root transcript and topology; only
-	// this validated current-team path pays for recursive history hydration.
-	if !deferredHistory && root.ID != selected.ID {
-		root, err = r.sessionStore.GetSession(ctx, root.ID)
+	// When restoring a child on a store with ViewHistoryStore, keep root as
+	// metadata and lazily hydrate its history on demand. Otherwise load only
+	// root's own history when OwnHistoryStore is available.
+	if !deferredHistory && root.ID != selected.ID && !storagePages {
+		if reader, ok := r.sessionStore.(session.OwnHistoryStore); ok {
+			root, err = reader.GetSessionOwnHistory(ctx, root.ID)
+		} else {
+			root, err = r.sessionStore.GetSession(ctx, root.ID)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -309,8 +309,13 @@ func (v *localSessionRuntimeView) readColdSessionView(ctx context.Context, id st
 	if err != nil {
 		return nil, err
 	}
+	if !deferredHistory {
+		if err := hydrateEmbeddedSubSessions(ctx, r.sessionStore, selected, p.snapshot); err != nil {
+			return nil, err
+		}
+	}
 	if len(canonical.Nodes) != 0 {
-		p.nodes, err = r.subagents.preflightRestoreForTeam(ctx, root, p.snapshot, tm, deferredHistory)
+		p.nodes, err = r.subagents.preflightRestoreForTeam(ctx, root, p.snapshot, tm, deferredHistory || storagePages)
 		if err != nil {
 			return nil, err
 		}
@@ -530,7 +535,12 @@ func (v *localSessionRuntimeView) prepareSessionView(ctx context.Context, id str
 	for _, entry := range p.nodes {
 		if entry.childSess != nil && entry.childAgent != nil && (entry.state != subagent.NodeStopped || entry.childSess.ID == id) {
 			stopped[entry.childSess.ID] = entry.state == subagent.NodeStopped
-			candidates = append(candidates, entry.childSess)
+			candidate := entry.childSess
+			if candidate.ID == id && p.info.Session != nil && !p.metadataOnly && candidate.ItemCount() == 0 && p.info.Session.ItemCount() > 0 {
+				candidate = candidate.Clone()
+				candidate.RestoreHistoryItems(p.info.Session.MessagesSnapshot())
+			}
+			candidates = append(candidates, candidate)
 		}
 	}
 	restore := m.transition("restore:" + p.root.ID)
@@ -832,7 +842,7 @@ func (p *preparedSessionView) Commit(ctx context.Context) (CommittedSessionView,
 			old.unwatch()
 			g.mu.Lock()
 		}
-		m.children[node.ID] = record
+		m.putChildLocked(node.ID, record)
 	}
 	for _, reservation := range p.reservations {
 		g.drivers[reservation.id] = reservation.driver
@@ -1019,7 +1029,7 @@ func (p *preparedSessionView) tryReserveCandidate(g *sessionDriverRegistry, cand
 		}
 	}
 	var history session.ViewHistoryStore
-	if p.metadataOnly {
+	if p.metadataOnly || candidate.ID != p.info.SessionID {
 		history, _ = g.r.sessionStore.(session.ViewHistoryStore)
 	}
 	reservation, err := g.prepareRestoreView(p.ctx(), candidate, replaces, history)
@@ -1058,4 +1068,57 @@ func cloneCommittedSessionView(view CommittedSessionView) CommittedSessionView {
 	view.Metadata.ThinkingLevels = slices.Clone(view.Metadata.ThinkingLevels)
 	view.Metadata.Capabilities.AvailableModels = slices.Clone(view.Metadata.Capabilities.AvailableModels)
 	return view
+}
+
+// hydrateEmbeddedSubSessions hydrates inline/synchronous embedded SubSession
+// references on the selected session while skipping async subagents that belong
+// to the subagent tree (which remain lazily loaded).
+func hydrateEmbeddedSubSessions(ctx context.Context, store session.Store, sess *session.Session, snapshot subagent.Snapshot) error {
+	if store == nil || sess == nil || sess.ItemCount() == 0 {
+		return nil
+	}
+	var asyncIDs map[string]struct{}
+	for i := range sess.Messages {
+		sub := sess.Messages[i].SubSession
+		if sub == nil || sub.ID == "" || sub.ItemCount() > 0 {
+			continue
+		}
+		if asyncIDs == nil {
+			asyncIDs = make(map[string]struct{})
+			var collect func([]subagent.NodeSnapshot)
+			collect = func(nodes []subagent.NodeSnapshot) {
+				for _, n := range nodes {
+					if n.Node.SessionID != "" {
+						asyncIDs[n.Node.SessionID] = struct{}{}
+					}
+					collect(n.Children)
+				}
+			}
+			collect(snapshot.Nodes)
+		}
+		if _, isAsync := asyncIDs[sub.ID]; isAsync {
+			continue
+		}
+		loaded, err := store.GetSession(ctx, sub.ID)
+		if err != nil {
+			if errors.Is(err, session.ErrNotFound) {
+				continue
+			}
+			return err
+		}
+		sess.Messages[i].SubSession = loaded
+	}
+	return nil
+}
+
+func hasUnhydratedSubSession(sess *session.Session) bool {
+	if sess == nil {
+		return false
+	}
+	for i := range sess.Messages {
+		if sub := sess.Messages[i].SubSession; sub != nil && sub.ID != "" && sub.ItemCount() == 0 {
+			return true
+		}
+	}
+	return false
 }

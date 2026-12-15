@@ -22,7 +22,7 @@ type ViewHistoryStore interface {
 const transcriptItemFilter = `(item_type != 'subsession' OR subsession_id IS NOT NULL)`
 
 func (s *SQLiteSessionStore) ReadViewHistoryState(ctx context.Context, id string) (int, []BoundedItem, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return 0, nil, classifySQLiteContextError(ctx, err)
 	}
@@ -83,7 +83,7 @@ func (s *SQLiteSessionStore) ReadViewHistoryPage(ctx context.Context, id string,
 	}
 	// Fetch only the selected descending window. Avoid transferring large blobs
 	// or replaying an unbounded chunk stream just to mark an oversized item omitted.
-	rows, err := s.db.QueryContext(ctx, `SELECT `+boundedHistoryItemColumns+` FROM session_items WHERE session_id = :id AND position < :before AND `+transcriptItemFilter+` ORDER BY position DESC LIMIT :count`,
+	rows, err := s.reader().QueryContext(ctx, `SELECT `+boundedHistoryItemColumns+` FROM session_items WHERE session_id = :id AND position < :before AND `+transcriptItemFilter+` ORDER BY position DESC LIMIT :count`,
 		sql.Named("maxBytes", maxItemBytes), sql.Named("id", id), sql.Named("before", storageBefore), sql.Named("count", min(before, maxItems)))
 	if err != nil {
 		return BoundedItemPage{}, classifySQLiteContextError(ctx, err)
@@ -115,7 +115,7 @@ func (s *SQLiteSessionStore) ReadViewHistoryItem(ctx context.Context, id string,
 	if position < 0 || position >= total || storagePosition < 0 || maxItemBytes < 1 {
 		return Item{}, ErrNotFound
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return Item{}, classifySQLiteContextError(ctx, err)
 	}

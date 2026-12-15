@@ -36,7 +36,7 @@ func TestRunningPaneRequiresPaintedAnimatedHeader(t *testing.T) {
 			case "dormant":
 				root.composingPaneStatuses = map[string]runtime.SessionStatus{"profile": {Dormant: true}}
 			}
-			require.Equal(t, mode == "split", root.hasRunningPane())
+			require.False(t, root.hasRunningPane(), "per-session pane titlebars are removed in splits")
 			running := root.hasRunningPane()
 			if running {
 				require.NotEmpty(t, root.paneActivityFrame())

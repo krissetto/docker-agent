@@ -270,6 +270,15 @@ func (m *model) ReconcileLayout() tea.Cmd {
 	for _, row := range current.rows {
 		old[row.id] = row
 	}
+	var survivors []placedRow
+	if expandingTree || expandingTodos || expandingPlans {
+		survivors = make([]placedRow, 0, len(current.rows))
+		for _, prior := range current.rows {
+			if prior.target {
+				survivors = append(survivors, prior)
+			}
+		}
+	}
 	changed := false
 	rows := make([]placedRow, 0, len(target)+len(old))
 	for _, row := range target {
@@ -286,12 +295,6 @@ func (m *model) ReconcileLayout() tea.Cmd {
 			if (expandingTree && (strings.HasPrefix(id, "node:") || strings.HasPrefix(id, "agent:"))) ||
 				(expandingTodos && strings.HasPrefix(id, "todo:")) ||
 				(expandingPlans && strings.HasPrefix(id, "plan:")) {
-				survivors := make([]placedRow, 0, len(current.rows))
-				for _, prior := range current.rows {
-					if prior.target {
-						survivors = append(survivors, prior)
-					}
-				}
 				if len(survivors) > 0 {
 					row.y = survivors[min(len(survivors)-1, max(0, int(row.targetY)))].y
 				}

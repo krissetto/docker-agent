@@ -11,7 +11,7 @@ type StorePinger interface {
 
 func (s *SQLiteSessionStore) Ping(ctx context.Context) error {
 	var one int
-	return classifySQLiteContextError(ctx, s.db.QueryRowContext(ctx, "SELECT 1").Scan(&one))
+	return classifySQLiteContextError(ctx, s.reader().QueryRowContext(ctx, "SELECT 1").Scan(&one))
 }
 
 func (*InMemorySessionStore) Ping(ctx context.Context) error {

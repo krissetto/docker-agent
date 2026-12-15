@@ -51,7 +51,7 @@ func (p *chatPage) layoutOverlay() {
 	sl := p.computeSidebarLayout()
 	x, y := styles.AppPadding+sl.chatStartX, p.mainContentInset
 	if sl.mode != sidebarVertical && !sl.bandAtBottom && !p.hideSidebar && !p.leanMode {
-		y = sl.sidebarHeight + p.mainContentInset
+		y = sl.chatY() + p.mainContentInset
 	}
 	p.contentOverlay.SetSize(sl.chatWidth, sl.chatHeight)
 	p.contentOverlay.SetPosition(x, y)
@@ -93,7 +93,7 @@ func (p *chatPage) overlayRect() PresentationRect {
 	sl := p.computeSidebarLayout()
 	ox, oy := styles.AppPadding+sl.chatStartX, p.mainContentInset
 	if sl.mode != sidebarVertical && !sl.bandAtBottom && !p.hideSidebar && !p.leanMode {
-		oy = sl.sidebarHeight + p.mainContentInset
+		oy = sl.chatY() + p.mainContentInset
 	}
 	return PresentationRect{X: ox, Y: oy, Width: sl.chatWidth, Height: sl.chatHeight}
 }

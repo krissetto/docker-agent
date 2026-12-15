@@ -40,7 +40,7 @@ func (s *Server) startCanonicalSession(c echo.Context) error {
 	proof := hex.EncodeToString(digest[:])
 	unlock := s.sm.sessionRestoreLocks.lock(req.SessionID)
 	var handle runtime.SessionHandle
-	stored, err := s.sm.sessionStore.GetSession(ctx, req.SessionID)
+	stored, err := s.sm.getSessionOwnHistory(ctx, req.SessionID)
 	switch {
 	case err == nil:
 		if stored.AttributesSnapshot()[sessionStartProofAttribute] != proof {

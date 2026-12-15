@@ -69,7 +69,7 @@ func (m *subagentManager) completeExecutedSessionTurnContext(ctx context.Context
 }
 
 func (m *subagentManager) completeSessionTurnContext(ctx context.Context, d *sessionDriver, turnID, runErr string, causalWake, deferredReplay bool) error {
-	sess := d.session()
+	sess := d.sessionMeta()
 	if sess == nil || !sess.AsyncSubagent {
 		if deferredReplay {
 			d.clearDeferredCompletionReport(context.WithoutCancel(ctx), turnID)
@@ -85,14 +85,7 @@ func (m *subagentManager) completeSessionTurnContext(ctx context.Context, d *ses
 		}
 	}()
 	m.mu.Lock()
-	var id subagent.NodeID
-	var rec *childRecord
-	for nodeID, candidate := range m.children {
-		if candidate.sessionID == sess.ID {
-			id, rec = nodeID, candidate
-			break
-		}
-	}
+	id, rec, _ := m.lookupNodeBySessionLocked(sess.ID)
 	if rec == nil || rec.durable.Node.State == subagent.NodeStopped {
 		m.mu.Unlock()
 		if deferredReplay {
@@ -334,7 +327,7 @@ func (m *subagentManager) completeSessionTurnContext(ctx context.Context, d *ses
 	}
 	parentSession := rec.parentSess
 	if parent, ok := m.r.sessionDrivers.Lookup(parentID); ok {
-		parentSession = parent.session()
+		parentSession = parent.sessionMeta()
 	}
 	if parentSession != nil {
 		stopCtx, releaseEnv, captureErr := m.r.captureEnvironmentForOperation(m.r.lifetime(), parentSession)
@@ -592,18 +585,12 @@ func (m *subagentManager) authorizeExecutedTurnReport(ctx context.Context, d *se
 	if turnID == "" || report.ID == "" || report.TurnID != turnID {
 		return false
 	}
-	sess := d.session()
+	sess := d.sessionMeta()
 	if sess == nil || !sess.AsyncSubagent {
 		return false
 	}
 	m.mu.Lock()
-	var rec *childRecord
-	for _, candidate := range m.children {
-		if candidate.sessionID == sess.ID {
-			rec = candidate
-			break
-		}
-	}
+	_, rec, _ := m.lookupNodeBySessionLocked(sess.ID)
 	valid := rec != nil && rec.durable.Node.State != subagent.NodeStopped && rec.durable.LastTurnID == turnID && !rec.synchronous
 	if valid {
 		valid = rec.durable.RootSessionID != "" && rec.durable.Revision == report.Revision && report.ID == childReportID(sess.ID, turnID) && report.ParentSessionID == rec.parentSession && report.ChildSessionID == rec.sessionID

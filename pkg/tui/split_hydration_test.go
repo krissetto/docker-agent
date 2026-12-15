@@ -46,6 +46,10 @@ func (s *paneLoadStore) GetSession(ctx context.Context, id string) (*session.Ses
 	return s.Store.GetSession(ctx, id)
 }
 
+func (s *paneLoadStore) GetSessionOwnHistory(ctx context.Context, id string) (*session.Session, error) {
+	return s.GetSession(ctx, id)
+}
+
 func coldPaneRoot(t *testing.T) (*appModel, *paneLoadStore) {
 	t.Helper()
 	root := splitTestRoot(t)

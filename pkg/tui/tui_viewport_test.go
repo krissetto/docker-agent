@@ -33,7 +33,7 @@ func TestSingleVisiblePaneHasNoHeaderAndFirstRowRoutesToTranscript(t *testing.T)
 		for _, size := range [][2]int{{24, 12}, {120, 40}, {24, 12}} {
 			root.handleWindowResize(size[0], size[1])
 			count := len(root.paneGeometry.Panes)
-			require.Equal(t, count > 1, root.paneHeaderHeight() > 0)
+			require.Zero(t, root.paneHeaderHeight(), "per-session pane titlebars are removed in splits")
 			require.Same(t, tree, root.panes.root)
 			if count != 1 {
 				continue

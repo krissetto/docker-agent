@@ -7,6 +7,7 @@ package sqlitestore
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -71,6 +72,24 @@ func New(ctx context.Context, path string) (session.Store, error) {
 	return store, nil
 }
 
+// openReadPool opens a concurrent read-only SQLite pool for WAL-mode reads so
+// read queries do not serialize behind the single writer connection.
+func openReadPool(ctx context.Context, path string) (*sql.DB, error) {
+	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=query_only(ON)&_pragma=cache_size(-65536)&_pragma=temp_store(MEMORY)&_pragma=foreign_keys(1)"
+	readDB, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	readDB.SetMaxOpenConns(4)
+	readDB.SetMaxIdleConns(4)
+	readDB.SetConnMaxLifetime(0)
+	if err := readDB.PingContext(ctx); err != nil {
+		readDB.Close()
+		return nil, err
+	}
+	return readDB, nil
+}
+
 // open opens the database and runs migrations
 func open(ctx context.Context, path string) (*session.SQLiteSessionStore, error) {
 	db, err := sqliteutil.OpenDBWithImmediateTransactions(ctx, path)
@@ -78,8 +97,18 @@ func open(ctx context.Context, path string) (*session.SQLiteSessionStore, error)
 		return nil, err
 	}
 
-	store, err := session.NewSQLiteSessionStoreFromDB(ctx, db)
+	readDB, err := openReadPool(ctx, path)
 	if err != nil {
+		db.Close()
+		if sqliteutil.IsCantOpenError(err) {
+			return nil, sqliteutil.DiagnoseDBOpenError(path, err)
+		}
+		return nil, err
+	}
+
+	store, err := session.NewSQLiteSessionStoreFromDBWithReader(ctx, db, readDB)
+	if err != nil {
+		readDB.Close()
 		db.Close()
 		if sqliteutil.IsCantOpenError(err) {
 			return nil, sqliteutil.DiagnoseDBOpenError(path, err)

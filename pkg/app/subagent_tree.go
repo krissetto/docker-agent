@@ -487,26 +487,148 @@ func (s *watchedSession) waitingOn() string {
 	return waiting
 }
 
+type treeBuilderNode struct {
+	node     subagent.Node
+	children []*treeBuilderNode
+}
+
+type treeBuilder struct {
+	roots       []*treeBuilderNode
+	byID        map[subagent.NodeID]*treeBuilderNode
+	bySessionID map[string]*treeBuilderNode
+}
+
+func newTreeBuilder(nodes []subagent.NodeSnapshot) *treeBuilder {
+	b := &treeBuilder{
+		roots:       make([]*treeBuilderNode, 0, len(nodes)),
+		byID:        make(map[subagent.NodeID]*treeBuilderNode, len(nodes)),
+		bySessionID: make(map[string]*treeBuilderNode, len(nodes)),
+	}
+	b.roots = b.importNodes(nodes)
+	return b
+}
+
+func (b *treeBuilder) register(n *treeBuilderNode) {
+	if _, exists := b.byID[n.node.ID]; !exists {
+		b.byID[n.node.ID] = n
+	}
+	if n.node.SessionID != "" {
+		if _, exists := b.bySessionID[n.node.SessionID]; !exists {
+			b.bySessionID[n.node.SessionID] = n
+		}
+	}
+}
+
+func (b *treeBuilder) importNodes(nodes []subagent.NodeSnapshot) []*treeBuilderNode {
+	if len(nodes) == 0 {
+		return nil
+	}
+	out := make([]*treeBuilderNode, len(nodes))
+	for i, src := range nodes {
+		n := &treeBuilderNode{node: src.Node}
+		b.register(n)
+		if len(src.Children) > 0 {
+			n.children = b.importNodes(src.Children)
+		}
+		out[i] = n
+	}
+	return out
+}
+
+func (b *treeBuilder) hasSessionOrID(sessionID string, id subagent.NodeID) bool {
+	if sessionID != "" && b.bySessionID[sessionID] != nil {
+		return true
+	}
+	return id != "" && b.byID[id] != nil
+}
+
+func (b *treeBuilder) appendRoot(node subagent.Node) {
+	n := &treeBuilderNode{node: node}
+	b.roots = append(b.roots, n)
+	b.register(n)
+}
+
+func (b *treeBuilder) graftMissing(observed []subagent.NodeSnapshot) {
+	var walk func([]subagent.NodeSnapshot)
+	walk = func(nodes []subagent.NodeSnapshot) {
+		for _, node := range nodes {
+			if _, exists := b.byID[node.Node.ID]; !exists {
+				leaf := &treeBuilderNode{node: node.Node}
+				if node.Node.Parent != "" {
+					if parent := b.byID[node.Node.Parent]; parent != nil {
+						parent.children = append(parent.children, leaf)
+					} else {
+						b.roots = append(b.roots, leaf)
+					}
+				} else {
+					b.roots = append(b.roots, leaf)
+				}
+				b.register(leaf)
+			}
+			walk(node.Children)
+		}
+	}
+	walk(observed)
+}
+
+func (b *treeBuilder) insertChild(parentSessionID string, child subagent.Node) bool {
+	var parent *treeBuilderNode
+	if parentSessionID != "" {
+		parent = b.bySessionID[parentSessionID]
+	}
+	if parent == nil {
+		parent = b.byID[subagent.SessionRootID(parentSessionID)]
+	}
+	if parent == nil {
+		return false
+	}
+	child.Parent = parent.node.ID
+	leaf := &treeBuilderNode{node: child}
+	parent.children = append(parent.children, leaf)
+	b.register(leaf)
+	return true
+}
+
+func (b *treeBuilder) build() []subagent.NodeSnapshot {
+	return buildSnapshotNodes(b.roots)
+}
+
+func buildSnapshotNodes(nodes []*treeBuilderNode) []subagent.NodeSnapshot {
+	if len(nodes) == 0 {
+		return nil
+	}
+	out := make([]subagent.NodeSnapshot, len(nodes))
+	for i, n := range nodes {
+		out[i] = subagent.NodeSnapshot{
+			Node:     n.node,
+			Children: buildSnapshotNodes(n.children),
+		}
+	}
+	return out
+}
+
 // merged overlays observed descendants onto the canonical base tree.
 func (w *treeWatch) merged(base *subagent.Snapshot) *subagent.Snapshot {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	var out subagent.Snapshot
-	if base != nil {
-		out = *base
-		out.Nodes = cloneNodes(base.Nodes)
-	}
+	var builder *treeBuilder
 	if w.rootTree != nil {
 		out = *w.rootTree
-		out.Nodes = cloneNodes(w.rootTree.Nodes)
+		builder = newTreeBuilder(w.rootTree.Nodes)
 		if base != nil {
-			out.Nodes = graftMissing(out.Nodes, base.Nodes)
+			builder.graftMissing(base.Nodes)
 		}
+	} else if base != nil {
+		out = *base
+		builder = newTreeBuilder(base.Nodes)
+	} else {
+		builder = newTreeBuilder(nil)
 	}
 	rootID := subagent.SessionRootID(w.rootSessionID)
 	if len(w.order) > 0 {
-		if _, ok := findNode(out.Nodes, func(n subagent.Node) bool { return n.SessionID == w.rootSessionID || n.ID == rootID }); !ok {
-			out.Nodes = append(out.Nodes, subagent.NodeSnapshot{Node: subagent.Node{ID: rootID, SessionID: w.rootSessionID, State: subagent.NodeIdle}})
+		if !builder.hasSessionOrID(w.rootSessionID, rootID) {
+			builder.appendRoot(subagent.Node{ID: rootID, SessionID: w.rootSessionID, State: subagent.NodeIdle})
 			if out.Root == "" {
 				out.Root = rootID
 			}
@@ -514,7 +636,7 @@ func (w *treeWatch) merged(base *subagent.Snapshot) *subagent.Snapshot {
 	}
 	for _, childID := range w.order {
 		created := w.created[childID]
-		if _, exists := findNode(out.Nodes, func(n subagent.Node) bool { return n.SessionID == childID || n.ID == created.NodeID }); exists {
+		if builder.hasSessionOrID(childID, created.NodeID) {
 			continue
 		}
 		parentID := created.ParentSessionID
@@ -525,60 +647,14 @@ func (w *treeWatch) merged(base *subagent.Snapshot) *subagent.Snapshot {
 		if s := w.sessions[childID]; s != nil {
 			node.Agent = s.agent
 		}
-		insertChild(out.Nodes, parentID, node)
+		builder.insertChild(parentID, node)
 	}
+	out.Nodes = builder.build()
 	overlay(out.Nodes, w.sessions)
 	if base == nil && len(out.Nodes) == 0 {
 		return nil
 	}
 	return &out
-}
-
-// graftMissing adds observed nodes the canonical base does not know yet,
-// keeping base nodes authoritative and topology parent-linked.
-func graftMissing(base, observed []subagent.NodeSnapshot) []subagent.NodeSnapshot {
-	var walk func([]subagent.NodeSnapshot)
-	walk = func(nodes []subagent.NodeSnapshot) {
-		for _, node := range nodes {
-			if _, exists := findSnapshot(base, node.Node.ID); !exists {
-				leaf := node
-				leaf.Children = nil
-				if node.Node.Parent == "" || !insertUnder(base, node.Node.Parent, leaf) {
-					base = append(base, leaf)
-				}
-			}
-			walk(node.Children)
-		}
-	}
-	walk(observed)
-	return base
-}
-
-func insertUnder(nodes []subagent.NodeSnapshot, parent subagent.NodeID, child subagent.NodeSnapshot) bool {
-	for i := range nodes {
-		if nodes[i].Node.ID == parent {
-			nodes[i].Children = append(nodes[i].Children, child)
-			return true
-		}
-		if insertUnder(nodes[i].Children, parent, child) {
-			return true
-		}
-	}
-	return false
-}
-
-func insertChild(nodes []subagent.NodeSnapshot, parentSessionID string, child subagent.Node) bool {
-	for i := range nodes {
-		if nodes[i].Node.SessionID == parentSessionID || nodes[i].Node.ID == subagent.SessionRootID(parentSessionID) {
-			child.Parent = nodes[i].Node.ID
-			nodes[i].Children = append(nodes[i].Children, subagent.NodeSnapshot{Node: child})
-			return true
-		}
-		if insertChild(nodes[i].Children, parentSessionID, child) {
-			return true
-		}
-	}
-	return false
 }
 
 func overlay(nodes []subagent.NodeSnapshot, sessions map[string]*watchedSession) {
@@ -956,14 +1032,24 @@ func (a *App) consumeTreeObservation(ctx context.Context, watch *treeWatch, obse
 	if watch.observedDescendants() {
 		a.emitSubagentTreeView(ctx, epoch)
 	}
-	apply := func(envelope runtime.SessionEvent) {
+	apply := func(envelope runtime.SessionEvent, emit bool) bool {
 		a.forwardDescendantUsage(ctx, watch, envelope, epoch)
 		if !envelope.Gap && watch.apply(envelope) {
-			a.emitSubagentTreeView(ctx, epoch)
+			if emit {
+				a.emitSubagentTreeView(ctx, epoch)
+			}
+			return true
+		}
+		return false
+	}
+	replayChanged := false
+	for _, envelope := range observation.Replay {
+		if apply(envelope, false) {
+			replayChanged = true
 		}
 	}
-	for _, envelope := range observation.Replay {
-		apply(envelope)
+	if replayChanged {
+		a.emitSubagentTreeView(ctx, epoch)
 	}
 	// Later descendants arrive with their spawn edge on the event stream.
 	if rebaseline && a.treeHasUnplaced(watch) {
@@ -984,11 +1070,11 @@ func (a *App) consumeTreeObservation(ctx context.Context, watch *treeWatch, obse
 				watch.add(*update.Snapshot)
 				a.seedDescendantUsages(ctx, watch, []runtime.SessionSnapshot{*update.Snapshot}, epoch)
 				for _, seed := range update.Replay {
-					apply(seed)
+					apply(seed, false)
 				}
 				a.emitSubagentTreeView(ctx, epoch)
 			} else if update.Event != nil {
-				apply(*update.Event)
+				apply(*update.Event, true)
 			}
 		case snapshot, ok := <-added:
 			if !ok {
@@ -1004,7 +1090,7 @@ func (a *App) consumeTreeObservation(ctx context.Context, watch *treeWatch, obse
 				return progress, false
 			}
 			progress = true
-			apply(envelope)
+			apply(envelope, true)
 		case _, ok := <-errs:
 			if !ok {
 				errs = nil
@@ -1031,15 +1117,31 @@ func (a *App) treeHasUnplaced(watch *treeWatch) bool {
 		}
 	}
 	watch.mu.Unlock()
+	if len(ids) == 0 {
+		return false
+	}
+	if merged == nil {
+		return true
+	}
+	present := make(map[string]struct{}, len(ids)+1)
+	collectNodeSessionIDs(merged.Nodes, present)
 	for _, id := range ids {
-		if merged == nil {
-			return true
-		}
-		if _, ok := findNode(merged.Nodes, func(n subagent.Node) bool { return n.SessionID == id }); !ok {
+		if _, ok := present[id]; !ok {
 			return true
 		}
 	}
 	return false
+}
+
+func collectNodeSessionIDs(nodes []subagent.NodeSnapshot, out map[string]struct{}) {
+	for _, node := range nodes {
+		if node.Node.SessionID != "" {
+			out[node.Node.SessionID] = struct{}{}
+		}
+		if len(node.Children) > 0 {
+			collectNodeSessionIDs(node.Children, out)
+		}
+	}
 }
 
 func (a *App) emitSubagentTreeView(ctx context.Context, epoch uint64) {
@@ -1050,8 +1152,63 @@ func (a *App) emitSubagentTreeView(ctx context.Context, epoch uint64) {
 	if snapshot == nil {
 		return
 	}
+	a.treeMu.Lock()
+	if a.lastEmittedTreeEpoch == epoch && subagentSnapshotsEqual(a.lastEmittedTree, snapshot) {
+		a.treeMu.Unlock()
+		return
+	}
+	a.lastEmittedTreeEpoch = epoch
+	a.lastEmittedTree = snapshot
+	a.treeMu.Unlock()
 	select {
 	case a.events <- runtime.SubagentTree(*snapshot):
 	case <-ctx.Done():
 	}
+}
+
+func subagentSnapshotsEqual(a, b *subagent.Snapshot) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if a.Root != b.Root {
+		return false
+	}
+	return subagentNodesEqual(a.Nodes, b.Nodes)
+}
+
+func subagentNodesEqual(a, b []subagent.NodeSnapshot) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !subagentNodeEqual(a[i].Node, b[i].Node) {
+			return false
+		}
+		if !subagentNodesEqual(a[i].Children, b[i].Children) {
+			return false
+		}
+	}
+	return true
+}
+
+func subagentNodeEqual(a, b subagent.Node) bool {
+	return a.ID == b.ID &&
+		a.Agent == b.Agent &&
+		a.Name == b.Name &&
+		a.Description == b.Description &&
+		a.Parent == b.Parent &&
+		a.SessionID == b.SessionID &&
+		a.Task == b.Task &&
+		a.State == b.State &&
+		a.NeedsAttention == b.NeedsAttention &&
+		a.WaitingOn == b.WaitingOn &&
+		a.AttentionID == b.AttentionID &&
+		a.Error == b.Error &&
+		a.Cost == b.Cost &&
+		a.InputTokens == b.InputTokens &&
+		a.OutputTokens == b.OutputTokens &&
+		a.ToolCalls == b.ToolCalls &&
+		a.BackgroundProcesses == b.BackgroundProcesses &&
+		a.CreatedAt.Equal(b.CreatedAt) &&
+		a.UpdatedAt.Equal(b.UpdatedAt)
 }

@@ -341,8 +341,17 @@ type model struct {
 	backgroundReplayHandoffs  map[string]int
 	backgroundReplayCalls     map[string]int
 	backgroundReplayProcesses map[string]int
-	backgroundWatching        map[string]bool
-	backgroundFetching        map[string]bool
+	backgroundWatching                map[string]bool
+	backgroundFetching                map[string]bool
+	hasAuthoritativeRunningBackground bool
+	backgroundRunningIndices          []int
+	backgroundRunningTrackedLen       int
+
+	// Tracked animating item indices so 60 FPS animation.TickMsg is O(active) instead of O(M).
+	tickIndices      []int
+	tickIndexSet     map[int]struct{}
+	tickIndicesDirty bool
+	tickTrackedLen   int
 
 	scrollOnSend                  sentInputScroll
 	stickyWorkLatch               stickyWorkLatch
@@ -640,19 +649,19 @@ func (m *model) Init() tea.Cmd {
 
 // Update handles messages and updates the component state
 func (m *model) Update(msg tea.Msg) (result layout.Model, command tea.Cmd) {
-	defer func() { command = tea.Batch(command, m.syncBackgroundOutput()) }()
+	_, isTick := msg.(animation.TickMsg)
+	scrollBefore := m.scrollOffset
+	defer func() {
+		if isTick && m.scrollOffset == scrollBefore {
+			return
+		}
+		command = tea.Batch(command, m.syncBackgroundOutput())
+	}()
 	if _, wheel := msg.(tea.MouseWheelMsg); wheel {
 		m.cancelImageClick()
 	}
 	var cmds []tea.Cmd
 	var animatedBeforeTick []int
-	if _, ok := msg.(animation.TickMsg); ok {
-		for i := range m.messages {
-			if m.itemNeedsTick(i) {
-				animatedBeforeTick = append(animatedBeforeTick, i)
-			}
-		}
-	}
 
 	switch msg := msg.(type) {
 	case backgroundInterestMsg:
@@ -795,14 +804,46 @@ func (m *model) Update(msg tea.Msg) (result layout.Model, command tea.Cmd) {
 		return m.handleKeyPress(msg)
 	}
 
-	// Forward updates to all message views
-	for i, view := range m.views {
-		updatedView, cmd := view.Update(msg)
-		m.replaceView(i, view, updatedView)
-		if cmd != nil {
-			cmds = append(cmds, cmd)
-			// Child state changed (e.g., spinner tick), invalidate render cache
-			m.invalidateItemPaint(i)
+	if tick, ok := msg.(animation.TickMsg); ok {
+		if m.tickIndicesDirty || m.tickTrackedLen != len(m.views) {
+			m.rebuildTickIndices()
+		}
+		if len(m.tickIndices) > 0 {
+			kept := m.tickIndices[:0]
+			for _, i := range m.tickIndices {
+				if i < 0 || i >= len(m.messages) || i >= len(m.views) {
+					delete(m.tickIndexSet, i)
+					continue
+				}
+				if m.itemNeedsTick(i) {
+					animatedBeforeTick = append(animatedBeforeTick, i)
+				}
+				view := m.views[i]
+				updatedView, cmd := view.Update(tick)
+				m.replaceView(i, view, updatedView)
+				if cmd != nil {
+					cmds = append(cmds, cmd)
+					// Child state changed (e.g., spinner tick), invalidate render cache
+					m.invalidateItemPaint(i)
+				}
+				if m.itemNeedsTick(i) {
+					kept = append(kept, i)
+				} else {
+					delete(m.tickIndexSet, i)
+				}
+			}
+			m.tickIndices = kept
+		}
+	} else {
+		// Forward non-tick updates to all message views
+		for i, view := range m.views {
+			updatedView, cmd := view.Update(msg)
+			m.replaceView(i, view, updatedView)
+			if cmd != nil {
+				cmds = append(cmds, cmd)
+				// Child state changed (e.g., spinner tick), invalidate render cache
+				m.invalidateItemPaint(i)
+			}
 		}
 	}
 
@@ -1159,8 +1200,11 @@ func (m *model) trackPointerHover(x, y int) {
 				}
 			} else if view, ok := m.views[oldIndex].(interface {
 				SetHoveredAt(line int, hovered bool) bool
-			}); ok && view.SetHoveredAt(m.hoveredToolLine, false) {
-				m.invalidateItem(oldIndex)
+			}); ok {
+				if view.SetHoveredAt(m.hoveredToolLine, false) {
+					m.invalidateItem(oldIndex)
+				}
+				m.trackAnimatingItem(oldIndex)
 			}
 		}
 		m.hoveredToolIndex, m.hoveredToolLine = -1, -1
@@ -1172,6 +1216,7 @@ func (m *model) trackPointerHover(x, y int) {
 				SetHoveredAt(line int, hovered bool) bool
 			}); ok {
 				changed = hoverViewAt(view, newToolHoverLine, col)
+				m.trackAnimatingItem(newToolHover)
 			}
 			if changed {
 				m.hoveredToolIndex, m.hoveredToolLine = newToolHover, newToolHoverLine
@@ -1190,8 +1235,11 @@ func (m *model) trackPointerHover(x, y int) {
 			}
 		} else if view, ok := m.views[newToolHover].(interface {
 			SetHoveredAt(line int, hovered bool) bool
-		}); ok && hoverViewAt(view, newToolHoverLine, col) {
-			m.invalidateItem(newToolHover)
+		}); ok {
+			if hoverViewAt(view, newToolHoverLine, col) {
+				m.invalidateItem(newToolHover)
+			}
+			m.trackAnimatingItem(newToolHover)
 		}
 	}
 
@@ -2672,6 +2720,7 @@ func (m *model) invalidateItem(index int) { m.invalidateItemWith(index, true) }
 func (m *model) invalidateItemPaint(index int) { m.invalidateItemWith(index, false) }
 
 func (m *model) invalidateItemWith(index int, measure bool) {
+	m.trackAnimatingItem(index)
 	if measure && index >= 0 && index < len(m.slotSep) && len(m.slotSep) == len(m.views) {
 		m.refreshSeparators(m.separatorOwnerFrom(max(index-1, 0)), index+1)
 	}
@@ -4812,6 +4861,47 @@ func (m *model) itemNeedsTick(i int) bool {
 		}
 	}
 	return false
+}
+
+func (m *model) markTickIndicesDirty() {
+	m.tickIndicesDirty = true
+}
+
+func (m *model) trackAnimatingItem(i int) {
+	if m.tickIndicesDirty || i < 0 || i >= len(m.messages) || i >= len(m.views) {
+		return
+	}
+	if !m.itemNeedsTick(i) {
+		return
+	}
+	if m.tickIndexSet == nil {
+		m.tickIndexSet = make(map[int]struct{})
+	}
+	if _, exists := m.tickIndexSet[i]; !exists {
+		m.tickIndexSet[i] = struct{}{}
+		m.tickIndices = append(m.tickIndices, i)
+	}
+}
+
+func (m *model) rebuildTickIndices() {
+	m.tickIndices = m.tickIndices[:0]
+	if m.tickIndexSet != nil {
+		clear(m.tickIndexSet)
+	}
+	for i := range m.messages {
+		if i >= len(m.views) {
+			break
+		}
+		if m.itemNeedsTick(i) {
+			if m.tickIndexSet == nil {
+				m.tickIndexSet = make(map[int]struct{})
+			}
+			m.tickIndexSet[i] = struct{}{}
+			m.tickIndices = append(m.tickIndices, i)
+		}
+	}
+	m.tickIndicesDirty = false
+	m.tickTrackedLen = len(m.views)
 }
 
 // StartInlineEdit begins inline editing for the specified message.

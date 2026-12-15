@@ -806,6 +806,130 @@ func getAllMigrations() []Migration {
 			DownSQL: `DROP TABLE IF EXISTS recall_outbox_refs;
 				DROP TABLE IF EXISTS recall_outbox_jobs;`,
 		},
+		{
+			ID:          47,
+			Name:        "047_session_performance_indexes",
+			Description: "Add targeted indexes for pending user message promotion, summary lookups, and child_records node_id",
+			UpSQL: `
+				CREATE INDEX IF NOT EXISTS idx_session_items_pending_turn ON session_items(session_id, actor_turn_id) WHERE actor_pending = 1;
+				CREATE INDEX IF NOT EXISTS idx_session_items_summary_kept ON session_items(session_id, first_kept_entry) WHERE summary_text IS NOT NULL;
+				CREATE INDEX IF NOT EXISTS idx_session_items_summary_type ON session_items(session_id, position) WHERE item_type = 'summary';
+				ALTER TABLE child_records ADD COLUMN node_id TEXT NOT NULL DEFAULT '';
+				UPDATE child_records SET node_id = COALESCE(json_extract(record, '$.Node.id'), '') WHERE node_id = '';
+				CREATE INDEX IF NOT EXISTS idx_child_records_root_node ON child_records(root_session_id, node_id);
+			`,
+			DownSQL: `
+				DROP INDEX IF EXISTS idx_child_records_root_node;
+				ALTER TABLE child_records DROP COLUMN node_id;
+				DROP INDEX IF EXISTS idx_session_items_summary_type;
+				DROP INDEX IF EXISTS idx_session_items_summary_kept;
+				DROP INDEX IF EXISTS idx_session_items_pending_turn;
+			`,
+		},
+		{
+			ID:          48,
+			Name:        "048_session_items_catalog_metadata_columns",
+			Description: "Store message_role and message_cost scalar columns on session_items to avoid repeated JSON parsing in catalog metric triggers",
+			UpSQL: `
+				ALTER TABLE session_items ADD COLUMN message_role TEXT;
+				ALTER TABLE session_items ADD COLUMN message_cost REAL;
+				UPDATE session_items
+				SET message_role = COALESCE(json_extract(message_json, '$.role'), ''),
+				    message_cost = COALESCE(json_extract(message_json, '$.cost'), 0)
+				WHERE item_type = 'message' AND message_role IS NULL;
+				DROP TRIGGER IF EXISTS session_catalog_metrics_validate_insert;
+				DROP TRIGGER IF EXISTS session_catalog_metrics_validate_update;
+				DROP TRIGGER IF EXISTS session_catalog_metrics_insert;
+				DROP TRIGGER IF EXISTS session_catalog_metrics_delete;
+				DROP TRIGGER IF EXISTS session_catalog_metrics_update;
+				CREATE TRIGGER session_catalog_metrics_validate_insert BEFORE INSERT ON session_items
+				WHEN NEW.item_type = 'message' AND (NEW.message_role IS NULL OR NEW.message_cost IS NULL) AND CASE
+					WHEN NEW.message_json IS NULL OR NOT json_valid(NEW.message_json) THEN 1
+					WHEN json_type(NEW.message_json) NOT IN ('object', 'null') THEN 1
+					WHEN COALESCE(json_type(NEW.message_json, '$.role'), 'missing') NOT IN ('missing', 'null', 'text') THEN 1
+					WHEN COALESCE(json_type(NEW.message_json, '$.cost'), 'missing') NOT IN ('missing', 'null', 'integer', 'real') THEN 1
+					WHEN COALESCE(json_type(NEW.message_json, '$.cost') IN ('integer', 'real') AND abs(json_extract(NEW.message_json, '$.cost')) > 1.7976931348623157e308, 0) THEN 1
+					ELSE 0 END
+				BEGIN SELECT RAISE(ABORT, 'invalid message JSON for session catalog metrics'); END;
+				CREATE TRIGGER session_catalog_metrics_validate_update BEFORE UPDATE OF session_id, item_type, cost, message_json, message_role, message_cost ON session_items
+				WHEN NEW.item_type = 'message' AND (NEW.message_role IS NULL OR NEW.message_cost IS NULL) AND CASE
+					WHEN NEW.message_json IS NULL OR NOT json_valid(NEW.message_json) THEN 1
+					WHEN json_type(NEW.message_json) NOT IN ('object', 'null') THEN 1
+					WHEN COALESCE(json_type(NEW.message_json, '$.role'), 'missing') NOT IN ('missing', 'null', 'text') THEN 1
+					WHEN COALESCE(json_type(NEW.message_json, '$.cost'), 'missing') NOT IN ('missing', 'null', 'integer', 'real') THEN 1
+					WHEN COALESCE(json_type(NEW.message_json, '$.cost') IN ('integer', 'real') AND abs(json_extract(NEW.message_json, '$.cost')) > 1.7976931348623157e308, 0) THEN 1
+					ELSE 0 END
+				BEGIN SELECT RAISE(ABORT, 'invalid message JSON for session catalog metrics'); END;
+				CREATE TRIGGER session_catalog_metrics_insert AFTER INSERT ON session_items BEGIN
+					UPDATE sessions SET
+						catalog_num_messages = catalog_num_messages + CASE WHEN NEW.item_type = 'message' AND COALESCE(NEW.message_role, COALESCE(json_extract(NEW.message_json, '$.role'), '')) != 'system' THEN 1 ELSE 0 END,
+						catalog_cost = catalog_cost + CASE WHEN NEW.item_type = 'message' THEN COALESCE(NEW.message_cost, COALESCE(json_extract(NEW.message_json, '$.cost'), 0)) WHEN NEW.item_type = 'summary' THEN COALESCE(NEW.cost, 0) ELSE 0 END,
+						catalog_item_messages = catalog_item_messages + CASE WHEN NEW.item_type = 'message' THEN 1 ELSE 0 END
+					WHERE id = NEW.session_id;
+				END;
+				CREATE TRIGGER session_catalog_metrics_delete AFTER DELETE ON session_items BEGIN
+					UPDATE sessions SET
+						catalog_num_messages = catalog_num_messages - CASE WHEN OLD.item_type = 'message' AND COALESCE(OLD.message_role, COALESCE(json_extract(OLD.message_json, '$.role'), '')) != 'system' THEN 1 ELSE 0 END,
+						catalog_cost = catalog_cost - CASE WHEN OLD.item_type = 'message' THEN COALESCE(OLD.message_cost, COALESCE(json_extract(OLD.message_json, '$.cost'), 0)) WHEN OLD.item_type = 'summary' THEN COALESCE(OLD.cost, 0) ELSE 0 END,
+						catalog_item_messages = catalog_item_messages - CASE WHEN OLD.item_type = 'message' THEN 1 ELSE 0 END
+					WHERE id = OLD.session_id;
+				END;
+				CREATE TRIGGER session_catalog_metrics_update AFTER UPDATE OF session_id, item_type, cost, message_json, message_role, message_cost ON session_items BEGIN
+					UPDATE sessions SET
+						catalog_num_messages = catalog_num_messages - CASE WHEN OLD.item_type = 'message' AND COALESCE(OLD.message_role, COALESCE(json_extract(OLD.message_json, '$.role'), '')) != 'system' THEN 1 ELSE 0 END,
+						catalog_cost = catalog_cost - CASE WHEN OLD.item_type = 'message' THEN COALESCE(OLD.message_cost, COALESCE(json_extract(OLD.message_json, '$.cost'), 0)) WHEN OLD.item_type = 'summary' THEN COALESCE(OLD.cost, 0) ELSE 0 END,
+						catalog_item_messages = catalog_item_messages - CASE WHEN OLD.item_type = 'message' THEN 1 ELSE 0 END
+					WHERE id = OLD.session_id;
+					UPDATE sessions SET
+						catalog_num_messages = catalog_num_messages + CASE WHEN NEW.item_type = 'message' AND COALESCE(NEW.message_role, COALESCE(json_extract(NEW.message_json, '$.role'), '')) != 'system' THEN 1 ELSE 0 END,
+						catalog_cost = catalog_cost + CASE WHEN NEW.item_type = 'message' THEN COALESCE(NEW.message_cost, COALESCE(json_extract(NEW.message_json, '$.cost'), 0)) WHEN NEW.item_type = 'summary' THEN COALESCE(NEW.cost, 0) ELSE 0 END,
+						catalog_item_messages = catalog_item_messages + CASE WHEN NEW.item_type = 'message' THEN 1 ELSE 0 END
+					WHERE id = NEW.session_id;
+				END;
+			`,
+			DownSQL: `
+				DROP TRIGGER IF EXISTS session_catalog_metrics_update;
+				DROP TRIGGER IF EXISTS session_catalog_metrics_delete;
+				DROP TRIGGER IF EXISTS session_catalog_metrics_insert;
+				DROP TRIGGER IF EXISTS session_catalog_metrics_validate_update;
+				DROP TRIGGER IF EXISTS session_catalog_metrics_validate_insert;
+				ALTER TABLE session_items DROP COLUMN message_cost;
+				ALTER TABLE session_items DROP COLUMN message_role;
+			`,
+		},
+		{
+			ID:          49,
+			Name:        "049_session_execution_state_tables",
+			Description: "Split large/growing recall_pins, turn_outcomes, and turn_timings out of sessions.execution_settings",
+			UpSQL: `
+				CREATE TABLE IF NOT EXISTS session_recall_pins (
+					session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+					position INTEGER NOT NULL,
+					pin_json TEXT NOT NULL,
+					PRIMARY KEY (session_id, position)
+				);
+				CREATE TABLE IF NOT EXISTS session_turn_outcomes (
+					session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+					turn_id TEXT NOT NULL,
+					ordinal INTEGER NOT NULL,
+					outcome TEXT NOT NULL,
+					PRIMARY KEY (session_id, turn_id)
+				);
+				CREATE INDEX IF NOT EXISTS idx_session_turn_outcomes_order ON session_turn_outcomes(session_id, ordinal);
+				CREATE TABLE IF NOT EXISTS session_turn_timings (
+					session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+					turn_id TEXT NOT NULL,
+					timing_json TEXT NOT NULL,
+					PRIMARY KEY (session_id, turn_id)
+				);
+			`,
+			UpTxFunc: backfillSessionExecutionStateTables,
+			DownSQL: `
+				DROP TABLE IF EXISTS session_turn_timings;
+				DROP TABLE IF EXISTS session_turn_outcomes;
+				DROP TABLE IF EXISTS session_recall_pins;
+			`,
+		},
 	}
 }
 
@@ -993,4 +1117,96 @@ func backfillSessionCatalogMetrics(ctx context.Context, tx *sql.Tx) error {
 		catalog_cost = COALESCE((SELECT SUM(CASE WHEN si.item_type = 'message' THEN COALESCE(json_extract(si.message_json, '$.cost'), 0) WHEN si.item_type = 'summary' THEN COALESCE(si.cost, 0) ELSE 0 END) FROM session_items si WHERE si.session_id = sessions.id), 0),
 		catalog_item_messages = COALESCE((SELECT COUNT(*) FROM session_items si WHERE si.session_id = sessions.id AND si.item_type = 'message'), 0)`)
 	return err
+}
+
+func backfillSessionExecutionStateTables(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT id, execution_settings FROM sessions WHERE execution_settings IS NOT NULL AND execution_settings != '' AND execution_settings != '{}'`)
+	if err != nil {
+		return err
+	}
+	type legacyRow struct {
+		id       string
+		settings string
+	}
+	var toMigrate []legacyRow
+	for rows.Next() {
+		var r legacyRow
+		if err := rows.Scan(&r.id, &r.settings); err != nil {
+			rows.Close()
+			return err
+		}
+		toMigrate = append(toMigrate, r)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	for _, r := range toMigrate {
+		var settings executionSettings
+		if err := json.Unmarshal([]byte(r.settings), &settings); err != nil {
+			continue
+		}
+		if len(settings.RecallPins) == 0 && len(settings.TurnOutcomes) == 0 && len(settings.TurnOutcomeOrder) == 0 && len(settings.TurnTimings) == 0 {
+			continue
+		}
+		for i, pin := range settings.RecallPins {
+			pinJSON, err := json.Marshal(pin)
+			if err != nil {
+				return fmt.Errorf("marshaling recall pin for session %s: %w", r.id, err)
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO session_recall_pins (session_id, position, pin_json) VALUES (?, ?, ?)`, r.id, i, string(pinJSON)); err != nil {
+				return err
+			}
+		}
+		if len(settings.TurnOutcomes) > 0 {
+			order := settings.TurnOutcomeOrder
+			seen := make(map[string]struct{}, len(settings.TurnOutcomes))
+			ordinal := 0
+			for _, turnID := range order {
+				outcome, ok := settings.TurnOutcomes[turnID]
+				if !ok {
+					continue
+				}
+				seen[turnID] = struct{}{}
+				if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO session_turn_outcomes (session_id, turn_id, ordinal, outcome) VALUES (?, ?, ?, ?)`, r.id, turnID, ordinal, outcome); err != nil {
+					return err
+				}
+				ordinal++
+			}
+			for turnID, outcome := range settings.TurnOutcomes {
+				if _, ok := seen[turnID]; ok {
+					continue
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO session_turn_outcomes (session_id, turn_id, ordinal, outcome) VALUES (?, ?, ?, ?)`, r.id, turnID, ordinal, outcome); err != nil {
+					return err
+				}
+				ordinal++
+			}
+		}
+		for turnID, timing := range settings.TurnTimings {
+			timingJSON, err := json.Marshal(timing)
+			if err != nil {
+				return fmt.Errorf("marshaling turn timing for session %s: %w", r.id, err)
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO session_turn_timings (session_id, turn_id, timing_json) VALUES (?, ?, ?)`, r.id, turnID, string(timingJSON)); err != nil {
+				return err
+			}
+		}
+		// Strip the migrated fields from sessions.execution_settings.
+		settings.RecallPins = nil
+		settings.TurnOutcomes = nil
+		settings.TurnOutcomeOrder = nil
+		settings.TurnTimings = nil
+		compact, err := json.Marshal(settings)
+		if err != nil {
+			return fmt.Errorf("marshaling compact execution_settings for session %s: %w", r.id, err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET execution_settings = ? WHERE id = ?`, string(compact), r.id); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -194,7 +194,7 @@ func (s *Server) legacySessionSnapshot(c echo.Context) error {
 		snapshot, status, cursor = initial.Session, initial.Status, initial.Cursor
 	} else {
 		var err error
-		snapshot, err = s.sm.GetSession(ctx, id)
+		snapshot, err = s.sm.getSessionOwnHistory(ctx, id)
 		if err != nil {
 			return c.JSON(http.StatusNotFound, api.ErrorResponse{Code: api.ErrCodeUnknownSession, Message: "session not found"})
 		}
@@ -289,7 +289,7 @@ func (s *Server) legacySetStarred(c echo.Context) error {
 	}
 	ctx := c.Request().Context()
 	id := c.Param("id")
-	sess, err := s.sm.GetSession(ctx, id)
+	sess, err := s.sm.getSessionOwnHistory(ctx, id)
 	if err != nil {
 		return sessionHTTPError(err)
 	}

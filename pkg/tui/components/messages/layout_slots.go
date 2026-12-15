@@ -106,6 +106,7 @@ func (m *model) replaceView(i int, old, updated layout.Model) {
 	m.views[i] = updated
 	if updated != old {
 		m.noteReplacedView(i)
+		m.trackAnimatingItem(i)
 	}
 }
 

@@ -50,6 +50,16 @@ models:
     model: gpt-6.2-astra
     thinking_budget: xhigh
 
+  astra-6.3-high:
+    provider: openai
+    model: gpt-6.3-astra
+    thinking_budget: high
+
+  astra-6.3-xhigh:
+    provider: openai
+    model: gpt-6.3-astra
+    thinking_budget: xhigh
+
   sol-low:
     provider: openai
     model: gpt-6.2-sol
@@ -182,7 +192,7 @@ agents:
         cross_thread: true
 
   orchestrator:
-    model: neon-xhigh
+    model: astra-6.3-xhigh
     skills: false
     description: Coordinator above all teams and specialists that delegates substantial work and helps directly when quicker
     instruction: |
@@ -226,7 +236,7 @@ agents:
         cross_thread: true
 
   dev-team:
-    model: astra-high
+    model: astra-6.3-high
     skills: false
     description: Development team lead who coordinates discovery, planning, engineering, and design specialists
     instruction: |

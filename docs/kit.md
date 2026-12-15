@@ -46,6 +46,13 @@ The binary is statically compiled and reports `dev` / `local-source`, not a
 clean-commit claim. Task 3.53.1 is checksum-pinned for Linux amd64/arm64.
 `--build-arg kitVersion=0.1.1` changes Kit packaging metadata, not the app version.
 
+The default kit includes Go 1.27.5, GCC with libc development headers, Make,
+Python 3.15.3, pip and uv 0.13.15 (including `uvx`). Use `uv sync` for projects
+with a lockfile or `uv venv` to create a virtual environment.
+Ubuntu's `/usr/bin/python3` remains available for system scripts. Building both
+architectures requires native Buildx workers or emulation for the target-platform
+package installation and toolchain checks.
+
 ### Publication
 
 An OCI archive is not automatically imported into SBX. Docker `--load` loses Kit

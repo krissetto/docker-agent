@@ -91,10 +91,7 @@ var (
 // single-page layout without resizing either child or changing presentation.
 func (p *chatPage) MeasureSplitShell(width, height int) SplitShellGeometry {
 	sl := p.computeSidebarLayoutForSize(width, height)
-	transcriptY := 0
-	if sl.mode != sidebarVertical && !sl.bandAtBottom {
-		transcriptY = sl.sidebarHeight
-	}
+	transcriptY := sl.chatY()
 	g := SplitShellGeometry{
 		TranscriptArea: PresentationRect{styles.AppPadding + sl.chatStartX, transcriptY, sl.chatWidth, sl.chatHeight},
 	}
@@ -219,7 +216,7 @@ func (p *chatPage) SidebarView() string {
 		return ""
 	}
 	if g := p.splitPresentation; g != nil {
-		return presentationView(p.sidebar.View(), g.Shell.Sidebar.Width, g.Shell.Sidebar.Height)
+		return p.sidebarPresentation.render(p.sidebar.View(), g.Shell.Sidebar.Width, g.Shell.Sidebar.Height)
 	}
 	return p.sidebar.View()
 }
@@ -237,7 +234,7 @@ func (p *chatPage) SidebarHandleView() string {
 		return p.renderSidebarHandle(p.sidebarPresentationExtent)
 	}
 	r := g.Shell.SidebarHandle
-	return presentationView(p.renderSidebarHandle(r.Height), r.Width, r.Height)
+	return p.sidebarHandlePresentation.render(p.renderSidebarHandle(r.Height), r.Width, r.Height)
 }
 
 func presentationView(view string, width, height int) string {

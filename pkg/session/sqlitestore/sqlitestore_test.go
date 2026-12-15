@@ -201,3 +201,21 @@ func TestBackupDatabase(t *testing.T) {
 		assert.Equal(t, "new corrupt db", string(moved))
 	})
 }
+
+func TestNew_WriterDurabilityFull(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "durability.db")
+
+	store, err := New(ctx, dbPath)
+	require.NoError(t, err)
+	defer store.Close()
+
+	sqliteStore, ok := store.(*session.SQLiteSessionStore)
+	require.True(t, ok, "expected *session.SQLiteSessionStore")
+
+	syncMode, err := sqliteStore.WriterSynchronousMode(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 2, syncMode, "writer opened via sqlitestore.New must keep PRAGMA synchronous=FULL (2)")
+	require.NotEqual(t, 1, syncMode, "writer opened via sqlitestore.New must not use PRAGMA synchronous=NORMAL (1)")
+}

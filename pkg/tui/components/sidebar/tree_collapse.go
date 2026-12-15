@@ -98,49 +98,60 @@ func (m *model) syncDefaultBranchExpansion() {
 	if m.autoOpenedBranches == nil {
 		m.autoOpenedBranches = map[subagent.NodeID]bool{}
 	}
-	var walk func([]subagent.NodeSnapshot)
-	walk = func(nodes []subagent.NodeSnapshot) {
-		for _, node := range nodes {
-			if len(node.Children) > 0 {
-				id := node.Node.ID
-				if !m.manualBranches[id] {
-					if activeSubagentBranch(node) {
-						m.collapsedBranches[id] = false
-						m.autoOpenedBranches[id] = true
-					} else if m.autoOpenedBranches[id] && stoppedSubagentBranch(node) {
-						m.collapsedBranches[id] = true
-						delete(m.autoOpenedBranches, id)
-					} else if !m.knownBranches[id] {
-						m.collapsedBranches[id] = true
-					}
-				}
-				m.knownBranches[id] = true
-				walk(node.Children)
-			}
+	var walk func(subagent.NodeSnapshot) (active, stopped bool)
+	walk = func(node subagent.NodeSnapshot) (bool, bool) {
+		active := isActiveSubagentState(node.Node.State)
+		stopped := node.Node.State == subagent.NodeStopped
+		for _, child := range node.Children {
+			childActive, childStopped := walk(child)
+			active = active || childActive
+			stopped = stopped || childStopped
 		}
+		if len(node.Children) > 0 {
+			id := node.Node.ID
+			if !m.manualBranches[id] {
+				if active {
+					m.collapsedBranches[id] = false
+					m.autoOpenedBranches[id] = true
+				} else if m.autoOpenedBranches[id] && stopped {
+					m.collapsedBranches[id] = true
+					delete(m.autoOpenedBranches, id)
+				} else if !m.knownBranches[id] {
+					m.collapsedBranches[id] = true
+				}
+			}
+			m.knownBranches[id] = true
+		}
+		return active, stopped
 	}
-	walk(m.subagentNodes)
+	for _, node := range m.subagentNodes {
+		walk(node)
+	}
 }
 
 func (m *model) resetAutoBranchExpansion() {
-	var walk func([]subagent.NodeSnapshot)
-	walk = func(nodes []subagent.NodeSnapshot) {
-		for _, node := range nodes {
-			if len(node.Children) == 0 {
-				continue
+	var walk func(subagent.NodeSnapshot) bool
+	walk = func(node subagent.NodeSnapshot) bool {
+		active := isActiveSubagentState(node.Node.State)
+		for _, child := range node.Children {
+			if walk(child) {
+				active = true
 			}
+		}
+		if len(node.Children) > 0 {
 			id := node.Node.ID
 			if m.autoOpenedBranches[id] && !m.manualBranches[id] {
-				active := activeSubagentBranch(node)
 				m.collapsedBranches[id] = !active
 				if !active {
 					delete(m.autoOpenedBranches, id)
 				}
 			}
-			walk(node.Children)
 		}
+		return active
 	}
-	walk(m.subagentNodes)
+	for _, node := range m.subagentNodes {
+		walk(node)
+	}
 }
 
 func (m *model) treeCounts() (total, active, attention int) {

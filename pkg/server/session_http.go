@@ -20,6 +20,7 @@ import (
 	"github.com/docker/docker-agent/pkg/effort"
 	"github.com/docker/docker-agent/pkg/runtime"
 	"github.com/docker/docker-agent/pkg/session"
+	"github.com/docker/docker-agent/pkg/subagent"
 	skillsdomain "github.com/docker/docker-agent/pkg/skills"
 	"github.com/docker/docker-agent/pkg/tools"
 	skills "github.com/docker/docker-agent/pkg/tools/builtin/skills"
@@ -893,15 +894,91 @@ func (s *Server) sessionEventStream(c echo.Context) error {
 		"send_elapsed", time.Since(prepared), "response_bytes", response.Size, "tree", tree, "resumed", since != nil)
 	heartbeat := time.NewTicker(s.heartbeatInterval)
 	defer heartbeat.Stop()
+	var pendingTreeOrder []string
+	pendingTreeEvents := make(map[string]runtime.SessionEvent)
+	lastSentTrees := make(map[string]subagent.Snapshot)
+	var treeFlushTimer *time.Timer
+	var treeFlushCh <-chan time.Time
+	defer func() {
+		if treeFlushTimer != nil {
+			treeFlushTimer.Stop()
+		}
+	}()
+	flushPendingTree := func() error {
+		if treeFlushTimer != nil {
+			treeFlushTimer.Stop()
+			treeFlushTimer = nil
+			treeFlushCh = nil
+		}
+		if len(pendingTreeOrder) == 0 {
+			return nil
+		}
+		order := pendingTreeOrder
+		pendingTreeOrder = nil
+		for _, sid := range order {
+			ev, ok := pendingTreeEvents[sid]
+			if !ok {
+				continue
+			}
+			delete(pendingTreeEvents, sid)
+			if treeEv, ok := ev.Event.(*runtime.SubagentTreeEvent); ok {
+				if prev, hasPrev := lastSentTrees[sid]; hasPrev && subagentSnapshotsEqual(prev, treeEv.Snapshot) {
+					continue
+				}
+				lastSentTrees[sid] = treeEv.Snapshot
+			}
+			if err := sendLive(ev); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	sendOrCoalesce := func(envelope runtime.SessionEvent) error {
+		if tree {
+			if treeEv, isTree := envelope.Event.(*runtime.SubagentTreeEvent); isTree {
+				sid := envelope.SessionID
+				if _, queued := pendingTreeEvents[sid]; !queued {
+					if prev, hasPrev := lastSentTrees[sid]; hasPrev && subagentSnapshotsEqual(prev, treeEv.Snapshot) {
+						return nil
+					}
+					pendingTreeOrder = append(pendingTreeOrder, sid)
+				}
+				pendingTreeEvents[sid] = envelope
+				if treeFlushTimer == nil {
+					treeFlushTimer = time.NewTimer(sessionTreeEventCoalesceWindow)
+					treeFlushCh = treeFlushTimer.C
+				}
+				return nil
+			}
+			// Preserve ordering before lifecycle/barrier events, but do not flush
+			// pending tree snapshots on high-frequency streaming deltas.
+			switch envelope.Event.(type) {
+			case *runtime.AgentChoiceEvent, *runtime.AgentChoiceReasoningEvent, *runtime.TokenUsageEvent, *runtime.BackgroundProcessOutputEvent:
+			default:
+				if err := flushPendingTree(); err != nil {
+					return err
+				}
+			}
+		}
+		return sendLive(envelope)
+	}
 	for {
 		select {
 		case <-c.Request().Context().Done():
 			return nil
+		case <-treeFlushCh:
+			if err := flushPendingTree(); err != nil {
+				return nil
+			}
 		case update, ok := <-observation.TreeUpdates:
 			if !ok {
+				_ = flushPendingTree()
 				return nil
 			}
 			if update.Snapshot != nil {
+				if err := flushPendingTree(); err != nil {
+					return nil
+				}
 				dto := sessionSnapshotForRequest(*update.Snapshot, c)
 				if projection == "tail" && !boundedHistoryDTO(dto, limits.MaxBytes) {
 					return nil
@@ -915,7 +992,7 @@ func (s *Server) sessionEventStream(c echo.Context) error {
 					return nil
 				}
 			} else if update.Event != nil {
-				if err := sendLive(*update.Event); err != nil {
+				if err := sendOrCoalesce(*update.Event); err != nil {
 					return nil
 				}
 			}
@@ -923,6 +1000,9 @@ func (s *Server) sessionEventStream(c echo.Context) error {
 			if !ok {
 				observation.SessionsAdded = nil
 				continue
+			}
+			if err := flushPendingTree(); err != nil {
+				return nil
 			}
 			dto := sessionSnapshotForRequest(snapshot, c)
 			if projection == "tail" && !boundedHistoryDTO(dto, limits.MaxBytes) {
@@ -933,12 +1013,16 @@ func (s *Server) sessionEventStream(c echo.Context) error {
 			}
 		case envelope, ok := <-observation.Events:
 			if !ok {
+				_ = flushPendingTree()
 				return nil
 			}
-			if err := sendLive(envelope); err != nil {
+			if err := sendOrCoalesce(envelope); err != nil {
 				return nil
 			}
 		case <-heartbeat.C:
+			if err := flushPendingTree(); err != nil {
+				return nil
+			}
 			if _, err := writer.WriteString(": ping\n\n"); err != nil {
 				return nil
 			}
@@ -951,6 +1035,7 @@ func (s *Server) sessionEventStream(c echo.Context) error {
 }
 
 const sessionSnapshotChunkBytes = 64 << 10
+const sessionTreeEventCoalesceWindow = 30 * time.Millisecond
 
 func boundedHistoryDTO(snapshot sessionSnapshotDTO, maxBytes int) bool {
 	if session.BoundedJSONSize(snapshot, maxBytes) > maxBytes {
@@ -1163,4 +1248,47 @@ func sessionHTTPError(err error) error {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
 	return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+}
+
+func subagentSnapshotsEqual(a, b subagent.Snapshot) bool {
+	if a.Version != b.Version || a.Durability != b.Durability || a.Root != b.Root || len(a.Nodes) != len(b.Nodes) {
+		return false
+	}
+	for i := range a.Nodes {
+		if !subagentNodeSnapshotsEqual(a.Nodes[i], b.Nodes[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func subagentNodeSnapshotsEqual(a, b subagent.NodeSnapshot) bool {
+	if a.Node.ID != b.Node.ID ||
+		a.Node.Agent != b.Node.Agent ||
+		a.Node.Name != b.Node.Name ||
+		a.Node.Description != b.Node.Description ||
+		a.Node.Parent != b.Node.Parent ||
+		a.Node.SessionID != b.Node.SessionID ||
+		a.Node.Task != b.Node.Task ||
+		a.Node.State != b.Node.State ||
+		a.Node.NeedsAttention != b.Node.NeedsAttention ||
+		a.Node.WaitingOn != b.Node.WaitingOn ||
+		a.Node.AttentionID != b.Node.AttentionID ||
+		a.Node.Error != b.Node.Error ||
+		a.Node.Cost != b.Node.Cost ||
+		a.Node.InputTokens != b.Node.InputTokens ||
+		a.Node.OutputTokens != b.Node.OutputTokens ||
+		a.Node.ToolCalls != b.Node.ToolCalls ||
+		a.Node.BackgroundProcesses != b.Node.BackgroundProcesses ||
+		!a.Node.CreatedAt.Equal(b.Node.CreatedAt) ||
+		!a.Node.UpdatedAt.Equal(b.Node.UpdatedAt) ||
+		len(a.Children) != len(b.Children) {
+		return false
+	}
+	for i := range a.Children {
+		if !subagentNodeSnapshotsEqual(a.Children[i], b.Children[i]) {
+			return false
+		}
+	}
+	return true
 }

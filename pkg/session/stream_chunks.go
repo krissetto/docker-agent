@@ -455,8 +455,8 @@ func closeStreamTx(ctx context.Context, tx *sql.Tx, sessionID string, itemID int
 			return fmt.Errorf("marshaling message: %w", err)
 		}
 		result, err = tx.ExecContext(ctx,
-			`UPDATE session_items SET message_json = ?, implicit = ?, actor_pending = ?, actor_accepted = ?, actor_turn_id = ?, actor_input_mode = ?, input_origin = ?, sender_id = ?, sender_name = ?, report_outcome = ?, stream_open = 0 WHERE session_id = ? AND id = ? AND stream_open = 1`,
-			string(msgJSON), msg.Implicit, msg.Pending, msg.Accepted, msg.TurnID, msg.InputMode, msg.InputOrigin, msg.SenderID, msg.SenderName, msg.ReportOutcome, sessionID, itemID)
+			`UPDATE session_items SET message_json = ?, message_role = ?, message_cost = ?, implicit = ?, actor_pending = ?, actor_accepted = ?, actor_turn_id = ?, actor_input_mode = ?, input_origin = ?, sender_id = ?, sender_name = ?, report_outcome = ?, stream_open = 0 WHERE session_id = ? AND id = ? AND stream_open = 1`,
+			string(msgJSON), string(msg.Message.Role), msg.Message.Cost, msg.Implicit, msg.Pending, msg.Accepted, msg.TurnID, msg.InputMode, msg.InputOrigin, msg.SenderID, msg.SenderName, msg.ReportOutcome, sessionID, itemID)
 		if err != nil {
 			return err
 		}
@@ -478,8 +478,8 @@ func closeStreamTx(ctx context.Context, tx *sql.Tx, sessionID string, itemID int
 			return fmt.Errorf("marshaling message: %w", err)
 		}
 		result, err = tx.ExecContext(ctx,
-			`UPDATE session_items SET message_json = ?, stream_open = 0 WHERE session_id = ? AND id = ? AND stream_open = 1`,
-			string(msgJSON), sessionID, itemID)
+			`UPDATE session_items SET message_json = ?, message_role = ?, message_cost = ?, stream_open = 0 WHERE session_id = ? AND id = ? AND stream_open = 1`,
+			string(msgJSON), string(rebuilt.Message.Role), rebuilt.Message.Cost, sessionID, itemID)
 		if err != nil {
 			return err
 		}

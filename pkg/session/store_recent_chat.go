@@ -104,7 +104,7 @@ func (s *SQLiteSessionStore) ReadRecentChatMetadata(ctx context.Context, id stri
 	const fieldLimit = recentChatMetadataFieldLimit + 1
 	query := `SELECT CAST(substr(CAST(id AS BLOB), 1, ? ) AS BLOB), CAST(substr(CAST(COALESCE(parent_id, '') AS BLOB), 1, ?) AS BLOB), CAST(substr(CAST(COALESCE(working_dir, '') AS BLOB), 1, ?) AS BLOB), CAST(substr(CAST(COALESCE(attributes, '{}') AS BLOB), 1, ?) AS BLOB) FROM sessions WHERE id = ?`
 	var rowID, parent, working, attributes []byte
-	err := s.db.QueryRowContext(ctx, query, fieldLimit, fieldLimit, fieldLimit, recentChatAttributesLimit+1, id).Scan(&rowID, &parent, &working, &attributes)
+	err := s.reader().QueryRowContext(ctx, query, fieldLimit, fieldLimit, fieldLimit, recentChatAttributesLimit+1, id).Scan(&rowID, &parent, &working, &attributes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -234,7 +234,7 @@ func (s *SQLiteSessionStore) ReadRecentChatItems(ctx context.Context, id string,
 		`CASE WHEN json_extract(message_json, '$.role') = 'assistant' AND COALESCE(json_array_length(json_extract(message_json, '$.presentation')), 0) > 16 THEN 1 ELSE 0 END, ` +
 		`stream_open ` +
 		`FROM session_items WHERE session_id = ? AND (? = 0 OR position < COALESCE((SELECT position FROM session_items WHERE session_id = ? AND id = ?), ?)) ORDER BY position DESC LIMIT ?`
-	rows, err := s.db.QueryContext(ctx, query, recentChatAgentFieldLimit+1, maxTextBytes+1, maxTextBytes+1, id, beforeItemID, id, beforeItemID, beforePosition, maxScanned+1)
+	rows, err := s.reader().QueryContext(ctx, query, recentChatAgentFieldLimit+1, maxTextBytes+1, maxTextBytes+1, id, beforeItemID, id, beforeItemID, beforePosition, maxScanned+1)
 	if err != nil {
 		return RecentChatItems{}, classifySQLiteContextError(ctx, err)
 	}
@@ -442,7 +442,7 @@ func (s *SQLiteSessionStore) ReadRecentChatChild(ctx context.Context, id string)
 		`CAST(substr(CAST(json_extract(record, '$.Node.session_id') AS BLOB), 1, ?) AS BLOB), ` +
 		`CAST(substr(CAST(json_extract(record, '$.Node.agent') AS BLOB), 1, ?) AS BLOB) FROM child_records WHERE session_id = ?`
 	var root, parent, node, nodeParent, nodeSession, agent []byte
-	err := s.db.QueryRowContext(ctx, query, recentChatMetadataFieldLimit+1, recentChatMetadataFieldLimit+1, recentChatMetadataFieldLimit+1, recentChatMetadataFieldLimit+1, recentChatMetadataFieldLimit+1, recentChatAgentFieldLimit+1, id).Scan(&root, &parent, &node, &nodeParent, &nodeSession, &agent)
+	err := s.reader().QueryRowContext(ctx, query, recentChatMetadataFieldLimit+1, recentChatMetadataFieldLimit+1, recentChatMetadataFieldLimit+1, recentChatMetadataFieldLimit+1, recentChatMetadataFieldLimit+1, recentChatAgentFieldLimit+1, id).Scan(&root, &parent, &node, &nodeParent, &nodeSession, &agent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RecentChatChild{}, ErrNotFound
 	}
@@ -482,7 +482,7 @@ func (s *SQLiteSessionStore) ValidateRecentChatAnchor(ctx context.Context, id st
 		return err
 	}
 	var exists int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM session_items WHERE session_id = ? AND position = ? AND (? = 0 OR id = ?)`, id, position, itemID, itemID).Scan(&exists)
+	err := s.reader().QueryRowContext(ctx, `SELECT 1 FROM session_items WHERE session_id = ? AND position = ? AND (? = 0 OR id = ?)`, id, position, itemID, itemID).Scan(&exists)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrRecentChatCursorStale
 	}

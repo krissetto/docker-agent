@@ -1450,14 +1450,16 @@ func scanSessionFrame(scanner *bufio.Scanner) (remoteSessionStreamMessage, error
 		if !ok {
 			continue
 		}
-		var head struct {
-			Type string `json:"type"`
-		}
-		if err := json.Unmarshal(data, &head); err != nil {
-			return remoteSessionStreamMessage{}, err
-		}
-		if head.Type == "snapshot_chunk" && len(data) > 2*remoteSnapshotChunkBytes {
-			return remoteSessionStreamMessage{}, errors.New("snapshot chunk frame exceeds limit")
+		if len(data) > 2*remoteSnapshotChunkBytes {
+			var head struct {
+				Type string `json:"type"`
+			}
+			if err := json.Unmarshal(data, &head); err != nil {
+				return remoteSessionStreamMessage{}, err
+			}
+			if head.Type == "snapshot_chunk" {
+				return remoteSessionStreamMessage{}, errors.New("snapshot chunk frame exceeds limit")
+			}
 		}
 		var m remoteSessionStreamMessage
 		// SSE envelopes retain strict identity/version checks below while allowing
